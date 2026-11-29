@@ -16,7 +16,7 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 | --- | --- | --- |
 | Phase 1 — Backend foundation | **Done** (2026-11-29) | API, auth, inventory, multipart uploads, dashboard (login, devices, device files), 71 backend + 19 dashboard tests; verified end-to-end against the real S3 bucket. |
 | Phase 2 — Mobile app foundation | **Done** (2026-11-29) | Expo SDK 54 app (`mobile/`): login, device registration, SQLite inventory, Auto/Manual + connectivity settings, manifest reporting, test-file generation/import; 48 Jest tests; verified on Android 16 emulator and iOS 18.3 simulator against the local backend. |
-| Phase 3 — Foreground multipart uploads | Not started | Backend side of the upload flow is already done in Phase 1. |
+| Phase 3 — Foreground multipart uploads | **Done** (2026-11-29) | Shared upload orchestration + JS stand-in executor; deletion (device / cloud / everywhere) end to end; verified against real S3: 200 MB upload, network-cut resume, kill-and-relaunch resume, Wi-Fi-only gating, deletions. Maestro flow deferred. |
 | Phase 4 — Background uploads | Not started | |
 | Phase 5 — Dashboard and reconciliation polish | Partly done early | Device detail page, status filters, progress, stale indicators and device revocation already exist. |
 
@@ -1190,6 +1190,18 @@ The important thing is to keep the UI and queue orchestration in TypeScript whil
 
 ## 14. Retry and recovery
 
+> **Status: Implemented in Phase 3** for the foreground executor (`uploadCoordinator.ts`).
+> - **Recovery on launch:** files with status `uploading` are resumed first. `POST /api/uploads` returns the existing active job (idempotent), then `reconcile` (S3 `ListParts`) yields the missing parts, and only those are enqueued.
+> - **Failures:**
+>   - connectivity loss pauses without counting a failure;
+>   - an expired or rejected URL gets a fresh one;
+>   - other errors back off exponentially;
+>   - a job that ends server-side (aborted or expired) is replaced by a new job;
+>   - a lost `complete` response is recovered by the backend via `HeadObject`;
+>   - a file the backend doesn't know yet triggers a manifest report first.
+> - **After each manifest the app adopts backend-verified state from `sync-state`:** verified files become Synced (if the size matches), and cloud-deleted files are excluded from Auto re-upload.
+> - Re-attaching to native tasks after a relaunch arrives with the Phase 4 executors (`getTasks()` is already part of the interface).
+
 The system must be designed around interruptions.
 
 Potential problems include:
@@ -1372,6 +1384,18 @@ The backend must merge object listings and multipart upload listings if it wants
 For the initial version, the primary dashboard should be device-centric. A full S3 file browser is optional.
 
 ## 17. File deletion
+
+> **Status: Device-initiated deletion implemented in Phase 3** (sections 17.1–17.3, 17.5–17.7).
+> - **Backend:** `POST /api/devices/{id}/files/{fileId}/deleted-locally` and `DELETE /api/devices/{id}/files/{fileId}/cloud` (`FileDeletionService`).
+>   - Both abort active uploads first and are idempotent.
+>   - Cloud deletion verifies the object is gone with `HeadObject` and is allowed from the device itself or the dashboard.
+>   - Tombstoned files are ignored by later manifests, so they can't be resurrected.
+>   - If a file's content changes (size or modification time), the backend stops treating the old cloud copy as verified.
+> - **Mobile:**
+>   - a single dialog per file picks Device / Cloud / Everywhere and states exactly what will be deleted;
+>   - local deletions made offline are reported before the next manifest;
+>   - cloud-deleted files are marked `exclude_from_auto_upload` and shown as "Device only (removed from cloud)" with an Upload button.
+> - **Not implemented yet:** dashboard-initiated deletion and device commands (17.4); these are planned for Phase 5. The `CloudObject` table is still not needed: object state lives on `DeviceFile`.
 
 Users must be able to delete files, on the device and/or in the cloud, from both the mobile app and the web dashboard.
 
@@ -1605,32 +1629,48 @@ Build the application in stages.
 
 Builds the shared orchestration (section 13.1) with a JavaScript stand-in executor behind the `BackgroundMultipartUploader`-style interface. Uploads in this phase run while the app is in the foreground; the same orchestration drives the native executor in Phase 4.
 
-- Implement multipart upload orchestration.
-- Implement the transfer executor interface and the JavaScript stand-in executor.
-- Request upload jobs from backend.
-- Generate presigned URLs.
-- Upload file parts directly to S3.
-- Report successful part uploads.
-- Reconcile using ListParts.
-- Implement retry logic.
-- Implement completion.
-- Update local SQLite.
-- Update backend SQLite.
-- Display progress in the mobile app and dashboard.
-- Implement file deletion from the mobile app (device, cloud, both), including aborting in-progress uploads.
-- Add unit tests for queue scheduling, recovery from `ListParts` and deletion rules; add the first Maestro happy-path flow.
+> **Status: Done (2026-11-29), except the Maestro flow.** Verified on the Android 16 emulator and iOS 18.3 simulator against the real S3 bucket:
+> - **200 MB upload:** 25 parts in about 1 min 40 s; objects in S3 with exact sizes; app shows ✓ Synced; backend/dashboard show synced.
+> - **Network cut mid-upload:** Wi-Fi and data turned off at 38%. The app showed "Paused 88% — waiting for network". On reconnect it sent only the missing part and completed.
+> - **App killed mid-upload:** force-stopped at 64%. After relaunch the same job resumed from 64% (no duplicate job) and completed.
+> - **Wi-Fi only:** on mobile data a new file showed "Waiting for Wi-Fi" and no job was created; it uploaded once Wi-Fi returned. Under Wi-Fi + mobile it uploaded over mobile data.
+> - **Manual mode (iOS):** files wait until Upload is tapped; Upload works.
+> - **Deletion:**
+>   - from cloud: S3 object gone, the file shows "Device only (removed from cloud)" and Auto mode did not re-upload it;
+>   - from device: the file is gone locally and from the dashboard list, and the S3 copy is kept;
+>   - everywhere: gone from device, backend list and S3.
+> - **No incomplete multipart uploads were left in S3.**
+>
+> **Bugs found and fixed during testing:**
+> - `expo-network` could report a transient "no network" during a Wi-Fi to mobile hand-over without a follow-up event. The app now re-queries 2 s after each event and polls every 15 s.
+> - Android dialogs show at most 3 buttons, so "Delete everywhere" was dropped. Cancel is now implicit on Android (back / tap outside).
+
+- [x] Implement multipart upload orchestration. (`mobile/src/lib/uploadCoordinator.ts`)
+- [x] Implement the transfer executor interface and the JavaScript stand-in executor. (`transfer.ts`, `jsTransferExecutor.ts`: `expo/fetch` PUT of file byte ranges read with `FileHandle`, 3 parts in parallel)
+- [x] Request upload jobs from backend.
+- [x] Generate presigned URLs. (all missing parts requested up front, in batches of 100)
+- [x] Upload file parts directly to S3.
+- [x] Report successful part uploads. (ack; the backend re-derives durable progress from `ListParts`)
+- [x] Reconcile using ListParts. (before enqueuing, after a `complete` 409, and on resume)
+- [x] Implement retry logic. (network: wait without counting a failure; S3 403: fresh URL, up to 3×; other errors: exponential backoff 2 s→60 s, failed after 5 attempts; job aborted/expired server-side: new job)
+- [x] Implement completion.
+- [x] Update local SQLite. (migration 2: `upload_requested`, `deletion_reported`; partial-column updates so the scanner and uploader don't overwrite each other)
+- [x] Update backend SQLite.
+- [x] Display progress in the mobile app and dashboard. (durable progress per acknowledged part; Uploading / Paused / Waiting for Wi-Fi / Queued / Device only / Failed states)
+- [x] Implement file deletion from the mobile app (device, cloud, both), including aborting in-progress uploads.
+- [ ] Add unit tests for queue scheduling, recovery from `ListParts` and deletion rules; add the first Maestro happy-path flow. *(Unit tests done: 34 new mobile tests and 10 new backend tests. Maestro is not installed yet; deferred.)*
 
 **Acceptance criteria:**
 
-- Upload a 200 MB test file.
-- Verify multipart upload in S3.
-- Interrupt network connectivity.
-- Resume missing parts.
-- Complete the upload.
-- Dashboard shows the completed file.
-- App shows Synced.
-- Deleting a file from the cloud removes the S3 object and does not trigger a re-upload.
-- Deleting a file from the device removes it locally and the dashboard reflects it.
+- [x] Upload a 200 MB test file.
+- [x] Verify multipart upload in S3.
+- [x] Interrupt network connectivity.
+- [x] Resume missing parts.
+- [x] Complete the upload.
+- [x] Dashboard shows the completed file.
+- [x] App shows Synced.
+- [x] Deleting a file from the cloud removes the S3 object and does not trigger a re-upload.
+- [x] Deleting a file from the device removes it locally and the dashboard reflects it.
 
 ### Phase 4 — Background uploads
 
@@ -2037,7 +2077,14 @@ Many of these scenarios (background execution, force-quit, reboot, OS deferral) 
 
 ### 21.2 Automated tests
 
-> **Status:** Backend unit + integration tests (71) and dashboard component tests (19) were added in Phase 1 and pass without AWS credentials. Mobile Jest tests (48) were added in Phase 2. They cover inventory diffing, manifest batching, connectivity policy, settings parsing, test-file naming, API token refresh, revocation and offline handling, and sync engine serialisation. Not done yet: the optional real-S3 smoke test (to write under `device-sync/_test/`), Playwright E2E (Phase 5) and Maestro flows (Phase 3).
+> **Status (after Phase 3):** All of these pass without AWS credentials.
+> - **Backend:** 81 unit and integration tests, including deletion, tombstones and outdated cloud copies.
+> - **Dashboard:** 19 component tests.
+> - **Mobile:** 82 Jest tests. Phase 2 tests cover inventory, manifest, policy, settings, API token refresh and the sync engine. Phase 3 added:
+>   - the upload coordinator against a fake backend/S3: happy path, resume from `ListParts`, Wi-Fi gating, pausing when connectivity is lost or on switching to Manual, expired URLs, backoff to failure, missing parts at completion, server-side job ended, report-before-upload, ordering;
+>   - the stand-in executor: byte ranges, concurrency, failure classification, cancellation;
+>   - deletion rules.
+> - **Not done yet:** the optional real-S3 smoke test (to write under `device-sync/_test/`), Playwright E2E (Phase 5) and Maestro flows (deferred from Phase 3; Maestro is not installed).
 
 The project should include a basic, fast automated test suite. The aim is not full coverage, but to protect the core logic (auth, idempotency, state transitions, deletion rules) and the main happy paths so regressions are caught early. Tests are written alongside each phase, not at the end.
 

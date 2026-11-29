@@ -29,6 +29,8 @@ import { UploadCoordinator, type UploadStatus } from "@/lib/uploadCoordinator";
 const REPORT_INTERVAL_MS = 60_000;
 /** Upload progress refreshes the file list at most this often. */
 const UI_REFRESH_MS = 300;
+const NETWORK_RECHECK_MS = 2_000;
+const NETWORK_POLL_MS = 15_000;
 
 type AuthStatus = "loading" | "signed-out" | "signed-in";
 
@@ -144,6 +146,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     let networkSub: { remove(): void } | null = null;
+    let networkPoll: ReturnType<typeof setInterval> | null = null;
     (async () => {
       const db = await openDb();
       const settingsRepo = new SettingsRepo(db);
@@ -194,8 +197,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setNetwork(kind);
         void uploads.conditionsChanged();
       };
-      applyNetwork(await Network.getNetworkStateAsync());
-      networkSub = Network.addNetworkStateListener(applyNetwork);
+      const recheckNetwork = () => Network.getNetworkStateAsync().then(applyNetwork, () => undefined);
+      await recheckNetwork();
+      // Change events can report a transient state (e.g. "none" while Wi-Fi hands over to mobile data) without a
+      // follow-up event, so re-query shortly after each event and poll as a safety net.
+      networkSub = Network.addNetworkStateListener((state) => {
+        applyNetwork(state);
+        setTimeout(recheckNetwork, NETWORK_RECHECK_MS);
+      });
+      networkPoll = setInterval(recheckNetwork, NETWORK_POLL_MS);
 
       await engine.rescan();
       if (cancelled) return;
@@ -205,6 +215,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       networkSub?.remove();
+      if (networkPoll) clearInterval(networkPoll);
     };
   }, [applySettings, reloadFiles, scheduleReload]);
 

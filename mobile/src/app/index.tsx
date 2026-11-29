@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type AlertButton } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View, type AlertButton } from "react-native";
 import { Button, Card, colors, Segmented, styles as ui } from "@/components/ui";
 import type { DeleteTarget } from "@/lib/deletion";
 import { countByStatus, describeFile, type DisplayStatus } from "@/lib/fileStatus";
@@ -56,17 +56,20 @@ export default function SyncScreen() {
   function confirmDelete(file: LocalFile) {
     const inCloud = file.localStatus === "completed";
     const remove = (target: DeleteTarget) => () => void run(() => app.deleteFile(file.id, target));
-    const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }, { text: "Delete from device", style: "destructive", onPress: remove("device") }];
+    const buttons: AlertButton[] = [{ text: "Delete from device", style: "destructive", onPress: remove("device") }];
     if (inCloud) {
       buttons.push({ text: "Delete from cloud", style: "destructive", onPress: remove("cloud") });
       buttons.push({ text: "Delete everywhere", style: "destructive", onPress: remove("everywhere") });
     }
+    // Android dialogs show at most three buttons; there, back or tapping outside cancels instead.
+    if (Platform.OS === "ios" || buttons.length < 3) buttons.unshift({ text: "Cancel", style: "cancel" });
     Alert.alert(
       `Delete ${file.filename}?`,
       inCloud
         ? "Device: removes the file from this phone; the cloud copy is kept.\nCloud: permanently deletes the S3 copy; the file stays on this phone and is not re-uploaded automatically.\nEverywhere: both."
         : "Removes the file from this phone. It has no cloud copy yet, and any upload in progress is cancelled.",
       buttons,
+      { cancelable: true },
     );
   }
 
