@@ -1,0 +1,9 @@
+<Project>
+  <!-- Shared metadata for all backend projects. -->
+  <PropertyGroup>
+    <Authors>Daniel Kasprowicz</Authors>
+    <Copyright>Copyright (c) 2026 Daniel Kasprowicz</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/danielkpl2/filesync</RepositoryUrl>
+  </PropertyGroup>
+</Project>

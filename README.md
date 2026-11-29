@@ -1,0 +1,124 @@
+# FileSync
+
+Reliable one-way file synchronisation from phones to Amazon S3, with a web dashboard.
+
+- **Mobile app** (`mobile/`): React Native / Expo (SDK 54) for Android and iOS. Keeps a local inventory of files in SQLite, reports it to the backend, and uploads files directly to S3 as resumable multipart uploads that continue in the background.
+- **Backend** (`backend/`): ASP.NET Core (.NET 10) + SQLite. Password login, device registration, inventory, and the S3 multipart lifecycle (create, presigned part URLs, `ListParts` reconciliation, completion, verification, abort). File bytes never pass through it.
+- **Dashboard** (`backend/web/`): React + TypeScript, served by the backend. Shows devices, files, upload progress and S3 state, and deletes files on the device, in the cloud or both.
+
+The full design, including status notes per section, is in [`s3-device-file-sync-design.md`](s3-device-file-sync-design.md).
+
+## How it fits together
+
+```
+ Phone (Expo app)                     Backend (ASP.NET Core)                 Amazon S3
+ ───────────────                      ──────────────────────                 ─────────
+ SQLite inventory ── manifest ───────▶ devices, files, upload jobs (SQLite)
+ Upload coordinator ── create/start ─▶ CreateMultipartUpload ──────────────▶
+                    ◀─ presigned URLs ─ (per part, time-limited)
+ Native uploader ──────────────── PUT part bytes ──────────────────────────▶ parts
+                    ── ack / reconcile ▶ ListParts ◀──────────────────────────
+                    ── complete ───────▶ CompleteMultipartUpload + HeadObject ▶ object
+```
+
+- The backend owns the multipart lifecycle and chooses object keys (`device-sync/{deviceId}/{fileId}/{filename}`). Clients only ever receive presigned **part upload** URLs, never AWS credentials or delete URLs.
+- **S3 is the source of truth for progress.** After any interruption (app killed, network lost, phone rebooted), the app asks the backend to reconcile with `ListParts` and only re-sends missing parts.
+- A file is shown as synced only after the backend has verified the object in S3.
+- Deletions are explicit events with tombstones, never inferred from a missing file in a partial report.
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `backend/FileSync.Api` | API: `Auth/`, `Devices/`, `Uploads/`, `Storage/`, `Data/` (EF Core + migrations) |
+| `backend/FileSync.Api.Tests` | xUnit unit and integration tests (in-memory fake S3, temp SQLite) |
+| `backend/web` | Dashboard (Vite, Vitest, Playwright in `e2e/`) |
+| `backend/scripts/simulate-device.py` | Fake device for exercising the backend against real S3 |
+| `mobile/src` | App: Expo Router screens (`app/`), sync logic (`lib/`), headless background task (`background/`) |
+| `mobile/modules/background-uploader` | Local Expo native module: Kotlin (WorkManager) and Swift (URLSession) uploaders |
+
+## Getting started
+
+### Prerequisites
+
+- .NET SDK 10 (pinned by `backend/global.json`), Node 20+.
+- For the app: Android SDK and/or Xcode 16.x. The app uses native code, so it runs as a development build, not in Expo Go.
+- An S3 bucket and an IAM user limited to a prefix (see section 24.1 of the design spec). A lifecycle rule that aborts incomplete multipart uploads after a couple of days is recommended.
+
+### Backend and dashboard
+
+```bash
+cp backend/.env.example backend/.env       # then fill in APP_PASSWORD, JWT_SIGNING_KEY, AWS_* and S3_*
+cd backend/web && npm install && npm run build   # builds the dashboard into the API's wwwroot
+cd backend && dotnet run --project FileSync.Api # http://localhost:5080
+```
+
+Open http://localhost:5080 and sign in with `APP_PASSWORD`.
+
+### Mobile app
+
+```bash
+cd mobile && npm install
+npx expo run:android            # or: npx expo run:ios
+```
+
+On the login screen, use `http://10.0.2.2:5080` on the Android emulator, `http://localhost:5080` on the iOS simulator, or the computer's LAN address on a real phone. Background sync without the app open (the periodic task) requires a release build, e.g. `npx expo run:android --variant release`.
+
+### Tests
+
+```bash
+cd backend && dotnet test                                 # backend (no AWS needed)
+cd backend/web && npm run typecheck && npm test           # dashboard unit tests
+cd backend/web && npm run build && npm run e2e            # dashboard E2E (Playwright; own backend on :5099)
+cd mobile && npx tsc --noEmit && npx jest && npx expo lint
+```
+
+## Background uploads
+
+Foreground and background uploads use **one pipeline**. Upload work is split into two layers:
+
+1. **Orchestration** (TypeScript, `mobile/src/lib/uploadCoordinator.ts`): decides what to upload, creates the job, fetches presigned URLs, reconciles with S3 and completes. It keeps no essential state in memory; everything is in SQLite, the backend and S3. So it can be recreated at any time (after a relaunch, or headlessly by the background task) and continue where things stand.
+2. **Byte transfer** (`TransferExecutor`): PUTs each part's byte range to its presigned URL. The app uses the native executor (`mobile/modules/background-uploader`) even while it is open, so an upload started in the foreground simply keeps going when the app is closed: there is nothing to hand over. A JavaScript executor exists for tests and Expo Go.
+
+All missing parts are handed to the operating system up front, together with a **job-scoped completion token** issued by the backend. The native code can therefore finish the whole upload, including the final `complete` call, while the app's JavaScript is frozen or not running at all. The token can only complete that one job, and the backend still verifies the object in S3.
+
+### Android: WorkManager, the foreground service and the hand-off
+
+Each part is a WorkManager job (`PartUploadWorker`). Parts are spread over **three sequential lanes per file**, so at most three parts upload at once instead of WorkManager running them all in parallel.
+
+**Foreground service.** Android 14+ defers and throttles ordinary background jobs of an app the user isn't looking at. So each worker immediately asks WorkManager to run it as a **foreground service** of type `dataSync`. Android then shows an ongoing notification ("Uploading clip.mp4 — Part 3", or "Waiting for network…") and lets the upload run at full speed in the background, with the screen locked, and after the app is swiped away. The notification disappears when the upload finishes.
+
+**Why the worker manages the network itself.** Android 12+ only lets an app *start* a foreground service while the app is in the foreground. That has two consequences:
+
+- WorkManager network constraints aren't used. With a constraint, WorkManager stops a running worker the moment the network drops, and the restarted worker would then be in the background and could no longer become a foreground service.
+- Instead, a worker that loses the network stays alive in the foreground, shows "Waiting for network…" (or "Waiting for Wi-Fi…" under the Wi-Fi only setting), and resumes as soon as Android reports a suitable network. Only after 30 minutes without network does it hand back to WorkManager to retry later.
+
+**Hand-off when the app is opened.** Some parts can still end up as ordinary, deferrable background jobs. For example, the periodic background sync task may start a new upload while the app is closed, where Android doesn't allow a foreground service. When the app comes to the foreground, it takes these over:
+
+- parts that are **sending** promote themselves, because each worker retries the foreground request about once a second and that succeeds once the app is visible;
+- parts that are **waiting or in retry back-off** are cancelled and immediately re-queued with fresh URLs, so they start as foreground-service jobs right away.
+
+Because the foreground service keeps running until the upload finishes, the upload continues at full speed after you leave the app again.
+
+**Other Android behaviour**
+- **Force stop** in Android's settings stops all of the app's work until it is opened again; apps can't prevent this. Swiping the app away does not stop uploads.
+- Some manufacturers' battery savers (e.g. Samsung, Xiaomi) can add their own restrictions.
+- **Notification permission** (Android 13+) is requested at sign-in. Without it uploads still run, but the notification is hidden.
+- **Emulator quirk:** the Android emulator can't rejoin Wi-Fi while the screen is off, so screen-off Wi-Fi-only tests need a real phone.
+
+### iOS: background URLSession
+
+Each part's byte range is copied to a temporary file and handed to a **background `URLSession`**; iOS only supports background uploads from files. iOS performs the transfers itself while the app is suspended or after it was terminated by the system, and wakes the app when they finish. The last part triggers the completion call. Two iOS rules to be aware of:
+
+- **Force-quit:** if the user swipes the app away in the app switcher, iOS cancels its background transfers. Parts already uploaded are kept in S3, and the next launch reconciles and sends only the missing ones.
+- **Scheduling:** iOS decides when the periodic background task (`expo-background-task`) runs.
+
+### Periodic background sync
+
+`mobile/src/background/syncTask.ts` runs about every 15 minutes when the OS allows it. It rescans files, reports deletions and the inventory, completes uploads whose parts all arrived, and in Auto mode hands parts of new files to the native uploader.
+
+While uploads are in progress, the backend also refreshes their progress from S3 every 10 seconds, so the dashboard shows real progress even when the app is frozen.
+
+## License
+
+[MIT](LICENSE) © 2026 Daniel Kasprowicz

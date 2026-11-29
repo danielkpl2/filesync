@@ -1,0 +1,9 @@
+{
+  "name": "background-uploader",
+  "version": "0.1.0",
+  "description": "Native background multipart part uploads for FileSync (Android WorkManager foreground service, iOS background URLSession)",
+  "main": "index.ts",
+  "private": true,
+  "license": "MIT",
+  "author": "Daniel Kasprowicz"
+}
