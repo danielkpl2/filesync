@@ -1769,6 +1769,12 @@ Additional states represent active transfers, failures and conflicts.
 - Other devices' areas are visible in the dashboard but not synced.
 - Each device's sync state is therefore between its local files and its own cloud area.
 
+**Sources of cloud files.** A device's area receives files from:
+- the device's own uploads (restore after a local deletion or reinstall; re-download of cloud-modified files);
+- **uploads from the dashboard.** The dashboard can add or replace files in a device's area from the browser, with direct-to-S3 multipart uploads using presigned URLs like the phones. The device then downloads them according to its Direction/Trigger.
+
+Copying between devices' areas and whole-area restore onto a new phone are not planned for now.
+
 **2. Direction and trigger are separate settings, per device.**
 
 | Direction | Meaning |
@@ -1814,7 +1820,7 @@ Additional states represent active transfers, failures and conflicts.
   - a `CloudObject` table populated from upload completions and periodic `ListObjectsV2` of each device's prefix;
   - per-device file states (device only, cloud only, synced, newer on device, newer in cloud, conflict, uploading, downloading, failed) in the app and dashboard;
   - the Direction setting, defaulting to upload only so nothing changes for existing devices.
-- **2b. Manual downloads:** per file and "Download all", presigned GETs, chunked and resumable, through the native executors with background support.
+- **2b. Dashboard uploads and manual downloads:** upload or replace files in a device's area from the dashboard (browser multipart to S3 via presigned URLs); in the app, per-file and "Download all" downloads via presigned GETs, chunked and resumable, through the native executors with background support.
 - **2c. Auto download:** download only and two-way + Auto download everything missing locally, with the disk-space checks.
 - **2d. Changes and conflicts:**
   - last-synced version tracking;
