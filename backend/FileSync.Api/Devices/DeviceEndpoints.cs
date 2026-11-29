@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FileSync.Api.Auth;
 using FileSync.Api.Common;
 using FileSync.Api.Data;
+using FileSync.Api.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace FileSync.Api.Devices;
@@ -60,6 +61,28 @@ public static class DeviceEndpoints
             var file = await deletions.MarkDeletedLocallyAsync(deviceId, fileId, ct);
             return new { fileId = file.Id, file.DeletedOnDeviceAt };
         }).RequireAuthorization(AuthSetup.DevicePolicy);
+
+        // Re-checks a synced file's object in S3 (HeadObject). A missing or wrong-size object un-verifies the file,
+        // so the dashboard stops claiming it is safely in the cloud (and Auto mode will upload it again).
+        devices.MapPost("/{deviceId}/files/{fileId}/verify", async (string deviceId, string fileId, AppDbContext db, IObjectStorage s3, TimeProvider time, CancellationToken ct) =>
+        {
+            var file = await db.DeviceFiles.FirstOrDefaultAsync(f => f.DeviceId == deviceId && f.Id == fileId, ct)
+                ?? throw ApiException.NotFound("File not found");
+            if (file.CloudObjectKey is null) return new { fileId, exists = false, sizeMatches = false, file.CloudVerifiedAt };
+            var head = await s3.HeadObjectAsync(file.CloudObjectKey, ct);
+            var sizeMatches = head is not null && head.ContentLength == file.SizeBytes;
+            if (sizeMatches)
+            {
+                file.CloudVerifiedAt = time.GetUtcNow().UtcDateTime;
+            }
+            else
+            {
+                file.CloudVerifiedAt = null;
+                file.LastError = head is null ? "Cloud copy is missing from S3" : $"Cloud copy has the wrong size ({head.ContentLength} bytes)";
+            }
+            await db.SaveChangesAsync(ct);
+            return new { fileId, exists = head is not null, sizeMatches, file.CloudVerifiedAt };
+        }).RequireAuthorization(AuthSetup.DashboardPolicy);
 
         // Device command: ask the device to delete its local copy; it acts on its next sync (design spec 17.4).
         devices.MapPost("/{deviceId}/files/{fileId}/delete-on-device", async (string deviceId, string fileId, FileDeletionService deletions, CancellationToken ct) =>

@@ -72,4 +72,23 @@ public sealed class InMemoryObjectStorage : IObjectStorage
         Objects.TryRemove(key, out _);
         return Task.CompletedTask;
     }
+
+    public LifecycleStatus Lifecycle { get; set; } = new(true, null);
+    private readonly ConcurrentDictionary<string, DateTime> _initiated = new();
+
+    /// <summary>Simulates an upload S3 knows about but no job tracks (e.g. the database was reset).</summary>
+    public string AddOrphanUpload(string key)
+    {
+        var id = $"orphan-{Guid.NewGuid():N}";
+        _uploads[id] = new Upload(key);
+        return id;
+    }
+
+    public Task<IReadOnlyList<MultipartUploadInfo>> ListMultipartUploadsAsync(string prefix, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<MultipartUploadInfo>>(_uploads
+            .Where(u => u.Value.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(u => new MultipartUploadInfo(u.Value.Key, u.Key, _initiated.GetOrAdd(u.Key, _ => DateTime.UtcNow)))
+            .ToList());
+
+    public Task<LifecycleStatus> GetLifecycleStatusAsync(string prefix, CancellationToken ct) => Task.FromResult(Lifecycle);
 }

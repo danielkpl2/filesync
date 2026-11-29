@@ -61,6 +61,7 @@ app.MapGet("/api/health", () => new { status = "ok" }).AllowAnonymous();
 app.MapAuthEndpoints();
 app.MapDeviceEndpoints();
 app.MapUploadEndpoints();
+app.MapStorageEndpoints();
 app.Map("/api/{**rest}", () => Results.NotFound());
 // Dashboard SPA (built into wwwroot from backend/web).
 app.MapFallbackToFile("index.html").AllowAnonymous();

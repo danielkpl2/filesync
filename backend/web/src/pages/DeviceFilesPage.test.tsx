@@ -86,6 +86,19 @@ describe("DeviceFilesPage", () => {
     expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 
+  it("verifies a synced file against S3 and reports a missing object", async () => {
+    const calls = mockFetch({
+      "GET /api/devices/device-1": { body: device() },
+      "GET /api/devices/device-1/files": { body: [{ ...files[0], cloudObjectKey: "device-sync/device-1/a/holiday.jpg" }] },
+      "POST /api/devices/device-1/files/a/verify": { body: { fileId: "a", exists: false, sizeMatches: false, cloudVerifiedAt: null } },
+    });
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    render(<DeviceFilesPage deviceId="device-1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Verify holiday.jpg in S3" }));
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledWith("holiday.jpg: the S3 object is missing."));
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/verify"))).toBe(true);
+  });
+
   it("shows pending device deletions", async () => {
     mockFetch({
       "GET /api/devices/device-1": { body: device() },

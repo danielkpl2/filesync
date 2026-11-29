@@ -314,3 +314,17 @@ input {
   height: 100%;
   background: #1d4ed8;
 }
+
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.row-actions {
+  white-space: nowrap;
+}
+
+.row-actions button + button {
+  margin-left: 0.4rem;
+}

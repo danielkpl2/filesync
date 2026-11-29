@@ -4,6 +4,12 @@ public sealed record UploadedPart(int PartNumber, long Size, string ETag);
 
 public sealed record ObjectInfo(long ContentLength, string? ETag, string? VersionId);
 
+public sealed record MultipartUploadInfo(string Key, string UploadId, DateTime InitiatedAt);
+
+/// <param name="Readable">False when the bucket's lifecycle configuration can't be read (e.g. IAM doesn't allow it).</param>
+/// <param name="AbortIncompleteMultipartAfterDays">Days after which S3 aborts incomplete uploads, if a rule covers the prefix.</param>
+public sealed record LifecycleStatus(bool Readable, int? AbortIncompleteMultipartAfterDays);
+
 /// <summary>Thrown when an S3 multipart upload ID no longer exists (completed, aborted or expired).</summary>
 public sealed class MultipartUploadNotFoundException(string uploadId)
     : Exception($"Multipart upload {uploadId} does not exist");
@@ -30,4 +36,10 @@ public interface IObjectStorage
     Task<ObjectInfo?> HeadObjectAsync(string key, CancellationToken ct);
 
     Task DeleteObjectAsync(string key, CancellationToken ct);
+
+    /// <summary>Incomplete multipart uploads whose key starts with <paramref name="prefix"/>.</summary>
+    Task<IReadOnlyList<MultipartUploadInfo>> ListMultipartUploadsAsync(string prefix, CancellationToken ct);
+
+    /// <summary>Whether a lifecycle rule aborts incomplete multipart uploads under <paramref name="prefix"/>.</summary>
+    Task<LifecycleStatus> GetLifecycleStatusAsync(string prefix, CancellationToken ct);
 }

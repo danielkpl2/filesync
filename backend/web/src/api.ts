@@ -53,6 +53,30 @@ export interface DashboardSummary {
   serverTime: string;
 }
 
+export interface MultipartUpload {
+  key: string;
+  uploadId: string;
+  initiatedAt: string;
+  jobId: string | null;
+  jobStatus: string | null;
+  deviceId: string | null;
+  filename: string | null;
+}
+
+export interface StorageStatus {
+  bucket: string;
+  prefix: string;
+  lifecycle: { readable: boolean; abortIncompleteMultipartAfterDays: number | null };
+  multipartUploads: MultipartUpload[];
+}
+
+export interface VerifyResult {
+  fileId: string;
+  exists: boolean;
+  sizeMatches: boolean;
+  cloudVerifiedAt: string | null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -103,6 +127,10 @@ export const api = {
   revokeDevice: (id: string) => request<void>("POST", `/api/devices/${encodeURIComponent(id)}/revoke`),
   deleteFromCloud: (deviceId: string, fileId: string) =>
     request<void>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/cloud`),
+  verifyFile: (deviceId: string, fileId: string) =>
+    request<VerifyResult>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/verify`),
+  storage: () => request<StorageStatus>("GET", "/api/storage"),
+  abortOrphanUpload: (key: string, uploadId: string) => request<void>("POST", "/api/storage/multipart-uploads/abort", { key, uploadId }),
   deleteOnDevice: (deviceId: string, fileId: string) =>
     request<void>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/delete-on-device`),
 };

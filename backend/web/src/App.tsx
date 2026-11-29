@@ -4,6 +4,7 @@ import { useHashPath } from "./hooks";
 import { DeviceFilesPage } from "./pages/DeviceFilesPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { LoginPage } from "./pages/LoginPage";
+import { StoragePage } from "./pages/StoragePage";
 
 type AuthState = "checking" | "signed-out" | "signed-in";
 
@@ -35,12 +36,22 @@ export function App() {
         <a href="#/" className="brand">
           Device Sync Dashboard
         </a>
-        <button type="button" className="secondary" onClick={logout}>
-          Sign out
-        </button>
+        <nav className="topnav">
+          <a href="#/">Devices</a>
+          <a href="#/storage">Storage</a>
+          <button type="button" className="secondary" onClick={logout}>
+            Sign out
+          </button>
+        </nav>
       </header>
       <main className="content">
-        {deviceMatch ? <DeviceFilesPage key={deviceMatch[1]} deviceId={decodeURIComponent(deviceMatch[1])} /> : <DevicesPage />}
+        {deviceMatch ? (
+          <DeviceFilesPage key={deviceMatch[1]} deviceId={decodeURIComponent(deviceMatch[1])} />
+        ) : path === "/storage" ? (
+          <StoragePage />
+        ) : (
+          <DevicesPage />
+        )}
       </main>
     </>
   );

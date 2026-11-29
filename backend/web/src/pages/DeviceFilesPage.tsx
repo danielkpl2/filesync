@@ -30,6 +30,14 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
   const { device, files } = data;
   const visible = filter === "all" ? files : files.filter((f) => f.syncStatus === filter);
 
+  async function verify(f: DeviceFile) {
+    const result = await api.verifyFile(device.id, f.id);
+    if (!result.sizeMatches) {
+      window.alert(result.exists ? `${f.filename}: the S3 object has the wrong size.` : `${f.filename}: the S3 object is missing.`);
+    }
+    await refresh();
+  }
+
   async function revoke() {
     if (!window.confirm(`Revoke "${device.name}"? The app will be signed out and must log in again with the password.`)) return;
     await api.revokeDevice(device.id);
@@ -103,7 +111,7 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
             </thead>
             <tbody>
               {visible.map((f) => (
-                <FileRow key={f.id} file={f} onDelete={() => setDeleting(f)} />
+                <FileRow key={f.id} file={f} onDelete={() => setDeleting(f)} onVerify={() => verify(f)} />
               ))}
             </tbody>
           </table>
@@ -135,7 +143,7 @@ function cloudCell(f: DeviceFile) {
   return f.cloudDeletedAt ? "Deleted" : "No";
 }
 
-function FileRow({ file: f, onDelete }: { file: DeviceFile; onDelete: () => void }) {
+function FileRow({ file: f, onDelete, onVerify }: { file: DeviceFile; onDelete: () => void; onVerify: () => void }) {
   return (
     <tr>
       <td>
@@ -152,7 +160,13 @@ function FileRow({ file: f, onDelete }: { file: DeviceFile; onDelete: () => void
         <StatusBadge file={f} />
       </td>
       <td title={formatDateTime(f.lastReportedAt)}>{formatRelative(f.lastReportedAt)}</td>
-      <td>
+      <td className="row-actions">
+        {f.cloudObjectKey && (
+          <button type="button" className="secondary small" onClick={onVerify} aria-label={`Verify ${f.filename} in S3`}
+            title={f.cloudVerifiedAt ? `Last verified ${formatDateTime(f.cloudVerifiedAt)}` : undefined}>
+            Verify
+          </button>
+        )}
         <button type="button" className="secondary small" onClick={onDelete} aria-label={`Delete ${f.filename}`}>
           Delete…
         </button>
