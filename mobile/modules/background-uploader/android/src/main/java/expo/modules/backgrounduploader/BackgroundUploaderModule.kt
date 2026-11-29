@@ -63,15 +63,15 @@ class BackgroundUploaderModule : Module() {
             PartUploadWorker.KEY_FILE_URI to part.fileUri,
             PartUploadWorker.KEY_OFFSET to part.offset.toLong(),
             PartUploadWorker.KEY_LENGTH to part.length.toLong(),
+            PartUploadWorker.KEY_ALLOW_CELLULAR to part.allowCellular,
             PartUploadWorker.KEY_COMPLETION_URL to part.completion?.url,
             PartUploadWorker.KEY_COMPLETION_TOKEN to part.completion?.token,
           )
         )
-        .setConstraints(
-          Constraints.Builder()
-            .setRequiredNetworkType(if (part.allowCellular) NetworkType.CONNECTED else NetworkType.UNMETERED)
-            .build()
-        )
+        // No WorkManager network constraint: WorkManager would *stop* a running (foreground) worker as soon as the
+        // network drops, and its restart from the background couldn't be a foreground service (Android 12+).
+        // The worker enforces connectivity and the Wi-Fi-only rule itself, waiting in the foreground instead.
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.NOT_REQUIRED).build())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
         .addTag(TAG)
         .addTag("job:${part.jobId}")

@@ -13,9 +13,14 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -54,18 +59,59 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     // Network errors are retried here, inside the running (foreground) worker, rather than by returning
     // Result.retry(): a retry scheduled by WorkManager would start while the app is in the background, where
     // Android 12+ refuses to start a foreground service, and would then be deferred as an ordinary job.
-    val outageStartedAt = System.currentTimeMillis()
+    // The worker also enforces connectivity and the Wi-Fi-only rule itself (no WorkManager network constraint).
+    val allowCellular = inputData.getBoolean(KEY_ALLOW_CELLULAR, true)
+    var waitingSince: Long? = null
     var delayMs = 5_000L
     while (true) {
+      if (!networkSuitable(allowCellular)) {
+        val since = waitingSince ?: System.currentTimeMillis().also { waitingSince = it }
+        if (System.currentTimeMillis() - since > MAX_OUTAGE_MS) return@withContext Result.retry()
+        promoteToForeground(jobId, title, partNumber, 0, waitingFor = if (allowCellular) "network" else "Wi-Fi")
+        waitForSuitableNetwork(allowCellular, 60_000L)
+        continue
+      }
       val outcome = attemptUpload(jobId, partNumber, url, fileUri, offset, length, title, ::fail)
       if (outcome != null) return@withContext outcome
-      if (System.currentTimeMillis() - outageStartedAt > MAX_OUTAGE_MS) return@withContext Result.retry()
-      promoteToForeground(jobId, title, partNumber, 0, waiting = true)
-      delay(delayMs)
+      // Network error although the network looked usable (e.g. dropped mid-transfer, or S3 unreachable): back off.
+      val since = waitingSince ?: System.currentTimeMillis().also { waitingSince = it }
+      if (System.currentTimeMillis() - since > MAX_OUTAGE_MS) return@withContext Result.retry()
+      promoteToForeground(jobId, title, partNumber, 0, waitingFor = "network")
+      if (networkSuitable(allowCellular)) delay(delayMs) else waitForSuitableNetwork(allowCellular, delayMs)
       delayMs = minOf(delayMs * 2, 60_000L)
     }
     @Suppress("UNREACHABLE_CODE")
     Result.retry()
+  }
+
+  private fun suitable(caps: NetworkCapabilities?, allowCellular: Boolean) =
+    caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+      (allowCellular || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+
+  private fun networkSuitable(allowCellular: Boolean): Boolean {
+    val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return true
+    return suitable(cm.getNetworkCapabilities(cm.activeNetwork), allowCellular)
+  }
+
+  /** Waits until a validated (and, for Wi-Fi only, unmetered) network is available, or the timeout passes. */
+  private suspend fun waitForSuitableNetwork(allowCellular: Boolean, timeoutMs: Long) {
+    val cm = applicationContext.getSystemService(ConnectivityManager::class.java)
+    if (cm == null) {
+      delay(timeoutMs)
+      return
+    }
+    val available = CompletableDeferred<Unit>()
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+        if (suitable(caps, allowCellular)) available.complete(Unit)
+      }
+    }
+    cm.registerDefaultNetworkCallback(callback)
+    try {
+      withTimeoutOrNull(timeoutMs) { available.await() }
+    } finally {
+      cm.unregisterNetworkCallback(callback)
+    }
   }
 
   /** One upload attempt. Returns the worker result, or null after a network error (caller waits and retries). */
@@ -152,9 +198,9 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
    * it or cut its network while the app is in the background or the screen is locked. Android 12+ refuses to start a
    * foreground service from the background in some cases; the work then continues as a regular (deferrable) job.
    */
-  private suspend fun promoteToForeground(jobId: String, title: String, partNumber: Int, percent: Int, waiting: Boolean = false) {
+  private suspend fun promoteToForeground(jobId: String, title: String, partNumber: Int, percent: Int, waitingFor: String? = null) {
     try {
-      setForeground(foregroundInfo(jobId, title, partNumber, percent, waiting))
+      setForeground(foregroundInfo(jobId, title, partNumber, percent, waitingFor))
     } catch (e: CancellationException) {
       throw e
     } catch (_: Exception) {
@@ -162,7 +208,7 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     }
   }
 
-  private fun foregroundInfo(jobId: String, title: String, partNumber: Int, percent: Int, waiting: Boolean = false): ForegroundInfo {
+  private fun foregroundInfo(jobId: String, title: String, partNumber: Int, percent: Int, waitingFor: String? = null): ForegroundInfo {
     val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL_ID) == null) {
       manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "File uploads", NotificationManager.IMPORTANCE_LOW))
@@ -170,8 +216,8 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.stat_sys_upload)
       .setContentTitle("Uploading $title")
-      .setContentText(if (waiting) "Waiting for network…" else "Part $partNumber")
-      .setProgress(100, percent, waiting)
+      .setContentText(if (waitingFor != null) "Waiting for $waitingFor…" else "Part $partNumber")
+      .setProgress(100, percent, waitingFor != null)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .build()
@@ -217,6 +263,7 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
   companion object {
     const val CHANNEL_ID = "filesync_uploads"
     const val NOTIFICATION_BASE = 0x5000
+    const val KEY_ALLOW_CELLULAR = "allowCellular"
     const val KEY_COMPLETION_URL = "completionUrl"
     const val KEY_COMPLETION_TOKEN = "completionToken"
     const val KEY_JOB_ID = "jobId"
