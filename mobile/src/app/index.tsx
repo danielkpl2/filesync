@@ -52,6 +52,11 @@ export default function SyncScreen() {
     }
   }
 
+  async function download(ids: string[]) {
+    const errors = await app.downloadFiles(ids);
+    if (errors.length > 0) Alert.alert("Some downloads failed", errors.join("\n"));
+  }
+
   function confirmDeleteCloudOnly(fileId: string, name: string) {
     Alert.alert(`Delete ${name} from the cloud?`, "Permanently deletes the S3 copy. It is not on this device.", [
       { text: "Cancel", style: "cancel" },
@@ -132,7 +137,7 @@ export default function SyncScreen() {
         />
         <Text style={[ui.muted, { fontSize: 12 }]}>
           {settings.syncMode === "auto" && settings.syncDirection !== "download-only" ? "New files upload automatically." : "Tap Upload on a file to send it."}{" "}
-          {settings.syncDirection !== "upload-only" && "Downloading cloud files to this device is coming soon. "}
+          {settings.syncDirection !== "upload-only" && "Automatic downloads are coming soon; download cloud files below. "}
           {app.executor?.runsInBackground ? "Uploads continue in the background (see Settings for limits)." : "Uploads run while the app is open."}
         </Text>
       </Card>
@@ -202,14 +207,22 @@ export default function SyncScreen() {
         app.cloudOnly.length > 0 ? (
           <View style={{ gap: 10, marginTop: 10 }}>
             <Text style={ui.sectionTitle}>Only in the cloud ({app.cloudOnly.length})</Text>
+            {app.cloudOnly.length > 1 && app.downloading.size === 0 && (
+              <Button title={`Download all (${app.cloudOnly.length})`} onPress={() => void download(app.cloudOnly.map((f) => f.id))} />
+            )}
             {app.cloudOnly.map((f) => (
               <Card key={f.id} style={{ gap: 4 }}>
                 <Text style={styles.filename}>{f.filename ?? f.id}</Text>
                 <Text style={ui.muted}>{formatBytes(f.sizeBytes)}</Text>
-                <Text style={{ color: colors.primary, fontWeight: "600" }}>☁ Cloud only</Text>
-                <View style={styles.rowActions}>
-                  <Button title="Delete from cloud" variant="secondary" onPress={() => confirmDeleteCloudOnly(f.id, f.filename ?? f.id)} />
-                </View>
+                <Text style={{ color: colors.primary, fontWeight: "600" }}>
+                  {app.downloading.has(f.id) ? "↓ Downloading…" : "☁ Cloud only"}
+                </Text>
+                {!app.downloading.has(f.id) && (
+                  <View style={styles.rowActions}>
+                    <Button title="Download" onPress={() => void download([f.id])} />
+                    <Button title="Delete from cloud" variant="secondary" onPress={() => confirmDeleteCloudOnly(f.id, f.filename ?? f.id)} />
+                  </View>
+                )}
               </Card>
             ))}
           </View>

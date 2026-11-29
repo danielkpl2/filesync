@@ -197,6 +197,11 @@ export class FileRepo {
     return (await this.all()).filter((f) => f.deletedAt === null);
   }
 
+  /** Inserts or replaces a whole row (e.g. a file just downloaded from the cloud). */
+  async save(file: LocalFile): Promise<void> {
+    await this.db.runAsync(UPSERT, ...toParams(file));
+  }
+
   async get(id: string): Promise<LocalFile | null> {
     const row = await this.db.getFirstAsync<FileRow>("SELECT * FROM local_files WHERE id = ?", id);
     return row ? fromRow(row) : null;

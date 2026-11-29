@@ -186,6 +186,14 @@ export class ApiClient {
     return this.request("DELETE", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/cloud`);
   }
 
+  /** Presigned download URL for a file in this device's cloud area (restores it if it was deleted on the device). */
+  downloadUrl(deviceId: string, fileId: string) {
+    return this.request<{ fileId: string; url: string; expiresAt: string; sizeBytes: number; etag: string | null; filename: string; relativePath: string }>(
+      "POST",
+      `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/download`,
+    );
+  }
+
   syncState(deviceId: string) {
     return this.request<{ files: BackendFileState[] }>("GET", `/api/devices/${encodeURIComponent(deviceId)}/sync-state`);
   }

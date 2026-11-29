@@ -118,3 +118,24 @@ export function readFileRange(fileUri: string, offset: number, length: number): 
     handle.close();
   }
 }
+
+/**
+ * Downloads a URL into the managed directory at `relativePath` (phase 2b, foreground JS transfer). The file is
+ * fetched to a staging file first and only moved into place once complete, so a partial download never appears
+ * as a real file. Native background downloads replace this in phase 2c.
+ */
+export async function downloadToManaged(url: string, relativePath: string): Promise<{ sizeBytes: number; modifiedAt: number | null }> {
+  const segments = relativePath.split("/").filter(Boolean);
+  const staging = new Directory(Paths.cache, "downloads");
+  if (!staging.exists) staging.create({ intermediates: true });
+  const tmp = new File(staging, `${segments.join("_")}.download`);
+  if (tmp.exists) tmp.delete();
+  await File.downloadFileAsync(url, tmp);
+
+  const dest = new File(managedRoot(), ...segments);
+  const parent = new Directory(managedRoot(), ...segments.slice(0, -1));
+  if (!parent.exists) parent.create({ intermediates: true });
+  if (dest.exists) dest.delete();
+  tmp.move(dest);
+  return { sizeBytes: dest.size, modifiedAt: dest.modificationTime ?? null };
+}

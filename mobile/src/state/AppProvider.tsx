@@ -5,7 +5,8 @@ import { registerBackgroundSync, unregisterBackgroundSync } from "@/background/s
 import { ApiError, AuthLostError, NetworkError, type BackendFileState } from "@/lib/api";
 import { appVersion, platform } from "@/lib/config";
 import { deleteFile as runDelete, type DeleteTarget } from "@/lib/deletion";
-import { availableDiskSpace, deleteManagedFile, generateTestFile, importFiles } from "@/lib/fileStore";
+import { downloadCloudFile } from "@/lib/downloads";
+import { availableDiskSpace, deleteManagedFile, downloadToManaged, generateTestFile, importFiles } from "@/lib/fileStore";
 import { createServices, type Services } from "@/lib/services";
 import { normalizeApiUrl } from "@/lib/settings";
 import type { ReportResult } from "@/lib/syncEngine";
@@ -42,6 +43,10 @@ interface AppContextValue {
   setSyncMode(mode: SyncMode): Promise<void>;
   setConnectivityPolicy(policy: ConnectivityPolicy): Promise<void>;
   setSyncDirection(direction: SyncDirection): Promise<void>;
+  /** IDs of cloud-only files currently downloading. */
+  downloading: ReadonlySet<string>;
+  /** Downloads cloud-only files one after another; returns error messages for any that failed. */
+  downloadFiles(fileIds: string[]): Promise<string[]>;
   deleteCloudOnly(fileId: string): Promise<void>;
   generate(kind: TestFileKind): Promise<void>;
   importFromDevice(): Promise<number>;
@@ -63,6 +68,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [cloudOnly, setCloudOnly] = useState<BackendFileState[]>([]);
+  const [downloading, setDownloading] = useState<ReadonlySet<string>>(new Set());
   const [network, setNetwork] = useState<NetworkKind>("none");
   const [upload, setUpload] = useState<UploadStatus | null>(null);
   const [executor, setExecutor] = useState<{ name: string; runsInBackground: boolean } | null>(null);
@@ -257,6 +263,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setConnectivityPolicy = useCallback((policy: ConnectivityPolicy) => changeSetting("connectivityPolicy", policy), [changeSetting]);
   const setSyncDirection = useCallback((direction: SyncDirection) => changeSetting("syncDirection", direction), [changeSetting]);
 
+  const downloadFiles = useCallback(
+    async (fileIds: string[]) => {
+      const s = services.current;
+      if (!s) return [];
+      const errors: string[] = [];
+      for (const id of fileIds) {
+        const ref = s.engine.remoteFiles().find((r) => r.id === id);
+        if (!ref) continue;
+        setDownloading((prev) => new Set(prev).add(id));
+        try {
+          await downloadCloudFile(
+            {
+              api: s.api,
+              files: s.files,
+              deviceId: () => settingsRef.current!.deviceId,
+              freeSpace: availableDiskSpace,
+              fetchToFile: downloadToManaged,
+            },
+            { id, sizeBytes: ref.sizeBytes, filename: ref.filename },
+          );
+        } catch (e) {
+          errors.push(e instanceof Error ? e.message : String(e));
+        } finally {
+          setDownloading((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+        }
+      }
+      // Report the new files so the backend sees them on the device (same IDs, already synced).
+      await refresh();
+      return errors;
+    },
+    [refresh],
+  );
+
   /** Deletes a file that exists only in this device's cloud area. */
   const deleteCloudOnly = useCallback(
     async (fileId: string) => {
@@ -352,6 +395,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSyncMode,
       setConnectivityPolicy,
       setSyncDirection,
+      downloading,
+      downloadFiles,
       deleteCloudOnly,
       generate,
       importFromDevice,
@@ -359,7 +404,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       uploadFiles,
       deleteFile,
     }),
-    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
+    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, downloading, downloadFiles, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
