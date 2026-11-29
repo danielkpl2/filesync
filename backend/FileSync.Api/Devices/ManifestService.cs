@@ -42,14 +42,27 @@ public sealed class ManifestService(AppDbContext db, TimeProvider time)
                     file.CloudObjectKey = cloud.Key;
                     file.CloudObjectVersionId = cloud.VersionId;
                     file.CloudVerifiedAt = time.GetUtcNow().UtcDateTime;
+                    file.CloudETag = cloud.ETag;
                     file.SizeBytes = m.SizeBytes;
                 }
             }
-            // Content changed since the cloud copy was verified: the cloud copy is outdated until re-uploaded.
             var modifiedAt = m.ModifiedAt?.ToUniversalTime();
-            if (file.CloudVerifiedAt is not null &&
-                (file.SizeBytes != m.SizeBytes || (modifiedAt is not null && file.ModifiedAt is not null && file.ModifiedAt != modifiedAt)))
-                file.CloudVerifiedAt = null;
+            var contentChanged = file.SizeBytes != m.SizeBytes || (modifiedAt is not null && file.ModifiedAt is not null && file.ModifiedAt != modifiedAt);
+            if (contentChanged && file.CloudObjectKey is not null)
+            {
+                var cloud = await db.CloudObjects.FirstOrDefaultAsync(o => o.DeviceId == deviceId && o.FileId == m.Id, ct);
+                if (string.Equals(m.Status, "completed", StringComparison.OrdinalIgnoreCase) && cloud is not null && cloud.SizeBytes == m.SizeBytes)
+                {
+                    // The device downloaded the current cloud version (it reports it as synced): adopt that version.
+                    file.CloudVerifiedAt = time.GetUtcNow().UtcDateTime;
+                    file.CloudETag = cloud.ETag;
+                }
+                else if (file.CloudVerifiedAt is not null)
+                {
+                    // Edited on the device since the last sync: the cloud copy is outdated until re-uploaded.
+                    file.CloudVerifiedAt = null;
+                }
+            }
             file.Filename = m.Filename!.Trim();
             file.RelativePath = (m.RelativePath ?? m.Filename!).Trim();
             file.SizeBytes = m.SizeBytes;

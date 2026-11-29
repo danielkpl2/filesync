@@ -249,6 +249,7 @@ public sealed class UploadService(
             file.CloudObjectKey = job.ObjectKey;
             file.CloudObjectVersionId = versionId ?? head.VersionId;
             file.CloudVerifiedAt = Now;
+            file.CloudETag = head.ETag;
             file.CloudDeletedAt = null;
             file.LastError = null;
         }

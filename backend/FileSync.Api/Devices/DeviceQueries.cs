@@ -29,7 +29,9 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
             .OrderBy(f => f.RelativePath)
             .ToListAsync(ct);
         var jobs = await LatestJobsAsync(deviceId, ct);
-        var result = files.Select(f => ToDto(f, jobs.GetValueOrDefault(f.Id))).ToList();
+        var cloudObjects = await db.CloudObjects.AsNoTracking().Where(o => o.DeviceId == deviceId).ToListAsync(ct);
+        var cloudById = cloudObjects.GroupBy(o => o.FileId).ToDictionary(g => g.Key, g => g.First());
+        var result = files.Select(f => WithVersionState(ToDto(f, jobs.GetValueOrDefault(f.Id)), f, cloudById.GetValueOrDefault(f.Id))).ToList();
 
         // Objects in the device's cloud area that the device doesn't know about (e.g. uploaded from the dashboard,
         // or left over after the device deleted its copy): listed as cloud-only.
@@ -37,8 +39,7 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         var tombstoned = await db.DeviceFiles.AsNoTracking()
             .Where(f => f.DeviceId == deviceId && f.DeletedOnDeviceAt != null)
             .ToDictionaryAsync(f => f.Id, f => f.RelativePath, ct);
-        var cloudOnly = await db.CloudObjects.AsNoTracking().Where(o => o.DeviceId == deviceId).ToListAsync(ct);
-        result.AddRange(cloudOnly
+        result.AddRange(cloudObjects
             .Where(o => !known.Contains(o.FileId))
             .Select(o => CloudOnlyDto(o, tombstoned.GetValueOrDefault(o.FileId))));
         return result.OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToList();
@@ -49,6 +50,23 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         o.FileId, o.Filename, previousPath ?? $"cloud/{o.Filename}", o.SizeBytes, MimeTypes.Guess(o.Filename), o.LastModifiedAt,
         false, "cloud-only", SyncStatuses.Synced, null, o.SizeBytes, 1, o.Key, o.LastSeenAt, null, o.LastSeenAt, null,
         null, FileLocations.Cloud);
+
+    /// <summary>Change and conflict flags relative to the version this device last synced (spec 20.0, phase 2d).</summary>
+    private static DeviceFileDto WithVersionState(DeviceFileDto dto, DeviceFile f, CloudObject? cloud)
+    {
+        var onDevice = f.IsPresentOnDevice && f.DeletedOnDeviceAt is null;
+        var cloudChanged = cloud is not null && f.CloudETag is not null && cloud.ETag is not null && cloud.ETag != f.CloudETag;
+        var localChanged = onDevice && f.CloudObjectKey is not null && f.CloudVerifiedAt is null && f.CloudDeletedAt is null;
+        return dto with
+        {
+            CloudChanged = cloudChanged,
+            LocalChanged = localChanged,
+            Conflict = cloudChanged && localChanged,
+            CloudModifiedAt = cloud?.LastModifiedAt,
+            // A cloud copy exists even if it isn't the version this device synced.
+            Location = onDevice && cloud is not null ? FileLocations.Both : dto.Location,
+        };
+    }
 
     public static string LocationOf(DeviceFile f)
     {

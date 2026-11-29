@@ -14,6 +14,11 @@ public sealed class InMemoryObjectStorage : IObjectStorage
 
     private readonly ConcurrentDictionary<string, Upload> _uploads = new();
     public ConcurrentDictionary<string, long> Objects { get; } = new();
+    /// <summary>Per-object ETags; every write gets a new one, like S3.</summary>
+    public ConcurrentDictionary<string, string> ETags { get; } = new();
+    private int _version;
+    private void Wrote(string key) => ETags[key] = $"\"v{Interlocked.Increment(ref _version)}\"";
+    public string ETagOf(string key) => ETags.GetValueOrDefault(key) ?? $"\"etag-{key.GetHashCode():x}\"";
     public int CreateCalls;
     public int AbortCalls;
 
@@ -45,6 +50,7 @@ public sealed class InMemoryObjectStorage : IObjectStorage
     {
         if (!_uploads.TryRemove(uploadId, out var u)) throw new MultipartUploadNotFoundException(uploadId);
         Objects[u.Key] = parts.Sum(p => p.Size);
+        Wrote(u.Key);
         return Task.FromResult<string?>(null);
     }
 
@@ -53,6 +59,7 @@ public sealed class InMemoryObjectStorage : IObjectStorage
     {
         _uploads.TryRemove(uploadId, out var u);
         Objects[u!.Key] = u.Parts.Values.Sum(p => p.Size);
+        Wrote(u.Key);
     }
 
     public void ExpireUpload(string uploadId) => _uploads.TryRemove(uploadId, out _);
@@ -65,7 +72,7 @@ public sealed class InMemoryObjectStorage : IObjectStorage
     }
 
     public Task<ObjectInfo?> HeadObjectAsync(string key, CancellationToken ct) =>
-        Task.FromResult(Objects.TryGetValue(key, out var size) ? new ObjectInfo(size, "\"etag\"", null) : null);
+        Task.FromResult(Objects.TryGetValue(key, out var size) ? new ObjectInfo(size, ETagOf(key), null) : null);
 
     public Task DeleteObjectAsync(string key, CancellationToken ct)
     {
@@ -95,8 +102,15 @@ public sealed class InMemoryObjectStorage : IObjectStorage
     public Task<IReadOnlyList<StoredObject>> ListObjectsAsync(string prefix, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<StoredObject>>(Objects
             .Where(o => o.Key.StartsWith(prefix, StringComparison.Ordinal))
-            .Select(o => new StoredObject(o.Key, o.Value, $"\"etag-{o.Key.GetHashCode():x}\"", DateTime.UtcNow))
+            .Select(o => new StoredObject(o.Key, o.Value, ETagOf(o.Key), DateTime.UtcNow))
             .ToList());
 
     public string GetDownloadUrl(string key, DateTime expiresAtUtc) => $"https://s3.test/{key}?download&expires={expiresAtUtc:O}";
+
+    public Task<string?> CopyObjectAsync(string sourceKey, string destinationKey, CancellationToken ct)
+    {
+        Objects[destinationKey] = Objects[sourceKey];
+        Wrote(destinationKey);
+        return Task.FromResult<string?>(ETagOf(destinationKey));
+    }
 }

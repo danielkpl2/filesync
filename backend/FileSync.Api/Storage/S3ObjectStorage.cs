@@ -137,6 +137,19 @@ public sealed class S3ObjectStorage : IObjectStorage, IDisposable
     public Task DeleteObjectAsync(string key, CancellationToken ct) =>
         _s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, ct);
 
+    public async Task<string?> CopyObjectAsync(string sourceKey, string destinationKey, CancellationToken ct)
+    {
+        var response = await _s3.CopyObjectAsync(new CopyObjectRequest
+        {
+            SourceBucket = Bucket,
+            SourceKey = sourceKey,
+            DestinationBucket = Bucket,
+            DestinationKey = destinationKey,
+            ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256,
+        }, ct);
+        return response.ETag;
+    }
+
     public async Task<IReadOnlyList<StoredObject>> ListObjectsAsync(string prefix, CancellationToken ct)
     {
         var result = new List<StoredObject>();

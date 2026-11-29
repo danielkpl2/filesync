@@ -8,7 +8,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FileSync.Api.Storage;
 
-public sealed record CreateCloudUploadRequest(string? Filename, long SizeBytes, string? MimeType);
+/// <param name="FileId">Set to replace an existing file in the device's area with a new version (same key).</param>
+public sealed record CreateCloudUploadRequest(string? Filename, long SizeBytes, string? MimeType, string? FileId = null);
+
+public sealed record KeepBothResponse(string CopyFileId, string CopyFilename);
 
 public sealed record CloudUploadPart(int PartNumber, string Url);
 
@@ -50,9 +53,20 @@ public static class CloudTransferEndpoints
         {
             if (!await db.Devices.AnyAsync(d => d.Id == deviceId, ct)) throw ApiException.NotFound("Device not found");
             if (req.SizeBytes <= 0 || req.SizeBytes > options.MaxFileSizeBytes) throw ApiException.BadRequest("Invalid file size");
-            var filename = UploadPlanning.SafeFilename(req.Filename);
-            var fileId = $"web-{Guid.NewGuid():N}";
-            var key = UploadPlanning.ObjectKey(options.S3Prefix, deviceId, fileId, filename);
+            string fileId, key, filename;
+            if (req.FileId is { Length: > 0 } existingId)
+            {
+                // Replace: upload a new version to the existing object key, so the device sees the cloud copy changed.
+                var existing = await db.CloudObjects.FirstOrDefaultAsync(o => o.DeviceId == deviceId && o.FileId == existingId, ct)
+                    ?? throw ApiException.NotFound("File is not in this device's cloud area");
+                (fileId, key, filename) = (existing.FileId, existing.Key, existing.Filename);
+            }
+            else
+            {
+                filename = UploadPlanning.SafeFilename(req.Filename);
+                fileId = $"web-{Guid.NewGuid():N}";
+                key = UploadPlanning.ObjectKey(options.S3Prefix, deviceId, fileId, filename);
+            }
             var mime = string.IsNullOrWhiteSpace(req.MimeType) ? MimeTypes.Guess(filename) : req.MimeType.Trim();
             var (partSize, partCount) = UploadPlanning.PlanParts(req.SizeBytes, options.PartSizeBytes);
             var upload = new CloudUpload
@@ -108,6 +122,25 @@ public static class CloudTransferEndpoints
             upload.Status = JobStatuses.Aborted;
             await db.SaveChangesAsync(ct);
             return ToDto(upload);
+        });
+
+        // Conflict resolution "keep both": copy the current cloud version to a new file in the device's area,
+        // named "name (cloud copy).ext". The device then downloads the copy and uploads its own version over the
+        // original. Server-side copy, so the bytes don't go through the backend or the phone's upload.
+        app.MapPost("/api/devices/{deviceId}/files/{fileId}/keep-both", async (string deviceId, string fileId, ClaimsPrincipal user,
+            AppDbContext db, IObjectStorage s3, CloudInventory inventory, AppOptions options, CancellationToken ct) =>
+        {
+            user.EnsureCanAccessDevice(deviceId);
+            var source = await db.CloudObjects.FirstOrDefaultAsync(o => o.DeviceId == deviceId && o.FileId == fileId, ct)
+                ?? throw ApiException.NotFound("File is not in this device's cloud area");
+            var ext = Path.GetExtension(source.Filename);
+            var copyName = UploadPlanning.SafeFilename($"{Path.GetFileNameWithoutExtension(source.Filename)} (cloud copy){ext}");
+            var copyId = $"web-{Guid.NewGuid():N}";
+            var copyKey = UploadPlanning.ObjectKey(options.S3Prefix, deviceId, copyId, copyName);
+            var etag = await s3.CopyObjectAsync(source.Key, copyKey, ct);
+            await inventory.RecordAsync(copyKey, source.SizeBytes, etag, null, ct);
+            await db.SaveChangesAsync(ct);
+            return new KeepBothResponse(copyId, copyName);
         });
 
         // A device asks to download a file from its own cloud area. Requesting a download of a file the user deleted

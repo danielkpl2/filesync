@@ -65,7 +65,14 @@ public sealed record DeviceFileDto(
     string? LastError,
     DateTime? DeleteOnDeviceRequestedAt = null,
     /// <summary>"device", "cloud" or "both" (see <see cref="FileLocations"/>).</summary>
-    string Location = FileLocations.Device);
+    string Location = FileLocations.Device,
+    /// <summary>The cloud object changed since this device last synced the file (e.g. replaced from the dashboard).</summary>
+    bool CloudChanged = false,
+    /// <summary>The device's copy changed since the last sync (not yet uploaded).</summary>
+    bool LocalChanged = false,
+    /// <summary>Both changed since the last sync: never transferred automatically; resolved by the user or policy.</summary>
+    bool Conflict = false,
+    DateTime? CloudModifiedAt = null);
 
 public sealed record DashboardSummaryDto(
     int DeviceCount,

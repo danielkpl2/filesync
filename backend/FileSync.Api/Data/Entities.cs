@@ -46,6 +46,11 @@ public class DeviceFile
     public string? CloudObjectVersionId { get; set; }
     /// <summary>Set only after the backend verified the object in S3.</summary>
     public DateTime? CloudVerifiedAt { get; set; }
+    /// <summary>
+    /// ETag of the cloud object when this device last synced the file (upload completed or download adopted).
+    /// If the object's current ETag differs, the cloud copy changed since (design spec 20.0, phase 2d).
+    /// </summary>
+    public string? CloudETag { get; set; }
 
     public DateTime? DeletedOnDeviceAt { get; set; }
     public DateTime? CloudDeletedAt { get; set; }

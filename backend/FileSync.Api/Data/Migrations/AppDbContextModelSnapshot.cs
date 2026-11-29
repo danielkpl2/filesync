@@ -184,6 +184,9 @@ namespace FileSync.Api.Data.Migrations
                     b.Property<DateTime?>("CloudDeletedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CloudETag")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("CloudObjectKey")
                         .HasColumnType("TEXT");
 

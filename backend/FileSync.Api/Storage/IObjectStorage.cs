@@ -42,6 +42,9 @@ public interface IObjectStorage
 
     Task DeleteObjectAsync(string key, CancellationToken ct);
 
+    /// <summary>Server-side copy within the bucket; returns the new object's ETag.</summary>
+    Task<string?> CopyObjectAsync(string sourceKey, string destinationKey, CancellationToken ct);
+
     /// <summary>All objects whose key starts with <paramref name="prefix"/> (paginated internally).</summary>
     Task<IReadOnlyList<StoredObject>> ListObjectsAsync(string prefix, CancellationToken ct);
 

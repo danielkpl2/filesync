@@ -46,7 +46,7 @@ public static class UploadPlanning
 
         var sb = new StringBuilder(name.Length);
         foreach (var c in name)
-            sb.Append(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ' ' ? c : '_');
+            sb.Append(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ' ' or '(' or ')' ? c : '_');
         var safe = sb.ToString().Trim(' ', '.');
 
         if (safe.Length > 200) safe = safe[^200..];
