@@ -23,7 +23,11 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 <br>• a 64 MB upload with the screen off and a 30 s network cut kept its notification, resumed by itself and completed without the app being opened;
 <br>• opening the app takes over queued background parts;
 <br>• the backend refreshes active uploads from S3 every 10 s, so the dashboard tracks real progress.
-<br>**Known gaps:** after the network returns, resuming can wait up to ~60 s (in-worker backoff); uploads *started* from the background task can't use the foreground service (Android 12+). iOS not yet built or tested. |
+<br>• the worker enforces connectivity and Wi-Fi only itself, so WorkManager no longer stops the foreground service on network loss; a screen-off network cut (Wi-Fi + mobile) resumed within ~15 s and completed. (The emulator can't rejoin Wi-Fi while the screen is off, since it lacks PNO scan support, so Wi-Fi-only screen-off tests need a real phone.)
+<br>**iOS simulator:** URLSession executor built and working:
+<br>• a 64 MB upload continued with the app in the background and completed without the app (native completion token);
+<br>• after `simctl terminate` (like a user force-quit) iOS stopped the transfers, as documented in 13.2, and relaunching resumed the same job and completed it.
+<br>**Known gaps:** uploads *started* from the background task can't use the Android foreground service (Android 12+); system-terminated (not force-quit) iOS behaviour and Samsung battery management need real-device testing. |
 | Phase 5 — Dashboard and reconciliation polish | Partly done early | Device detail page, status filters, progress, stale indicators and device revocation already exist. |
 
 Run tests: `cd backend && dotnet test` · `cd backend/web && npm test`. Simulate a device without the app: `backend/scripts/simulate-device.py` (see section 24.2).
