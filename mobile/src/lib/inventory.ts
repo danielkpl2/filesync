@@ -54,7 +54,9 @@ export function diffInventory(
         uploadJobId: null,
         lastError: null,
         excludeFromAutoUpload: false,
+        uploadRequested: false,
         deletedAt: null,
+        deletionReported: true,
         createdAt: now,
         updatedAt: now,
       });

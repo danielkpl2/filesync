@@ -46,6 +46,34 @@ export interface DeviceLoginInput {
   appVersion: string;
 }
 
+export interface UploadJobDto {
+  jobId: string;
+  fileId: string;
+  objectKey: string;
+  status: "queued" | "uploading" | "completed" | "aborted" | "failed";
+  sizeBytes: number;
+  partSizeBytes: number | null;
+  partCount: number | null;
+  uploadedBytes: number;
+  lastError: string | null;
+}
+
+export interface ReconcileDto {
+  job: UploadJobDto;
+  uploadedPartNumbers: number[];
+  missingPartNumbers: number[];
+}
+
+export interface BackendFileState {
+  id: string;
+  syncStatus: "waiting" | "uploading" | "synced" | "failed";
+  sizeBytes: number;
+  jobId: string | null;
+  uploadedBytes: number;
+  cloudVerifiedAt: string | null;
+  cloudDeletedAt: string | null;
+}
+
 interface TokenResponse {
   accessToken: string;
   accessTokenExpiresAt: string;
@@ -108,6 +136,53 @@ export class ApiClient {
       `/api/devices/${encodeURIComponent(deviceId)}/manifest`,
       manifest,
     );
+  }
+
+  // ---- Uploads (backend manages the S3 multipart lifecycle; bytes go directly to S3) ----
+
+  createUpload(body: { deviceId: string; fileId: string; filename: string; sizeBytes: number; mimeType: string }) {
+    return this.request<UploadJobDto>("POST", "/api/uploads", body);
+  }
+
+  startUpload(jobId: string) {
+    return this.request<{ jobId: string; uploadId: string; partSizeBytes: number; partCount: number; objectKey: string }>(
+      "POST",
+      `/api/uploads/${encodeURIComponent(jobId)}/start`,
+    );
+  }
+
+  partUrls(jobId: string, partNumbers: number[]) {
+    return this.request<{ parts: { partNumber: number; url: string; expiresAt: string }[] }>(
+      "POST",
+      `/api/uploads/${encodeURIComponent(jobId)}/parts/urls`,
+      { partNumbers },
+    );
+  }
+
+  ackPart(jobId: string, partNumber: number, etag: string | null) {
+    return this.request<ReconcileDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/parts/${partNumber}/ack`, { etag });
+  }
+
+  reconcileUpload(jobId: string) {
+    return this.request<ReconcileDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/reconcile`);
+  }
+
+  completeUpload(jobId: string) {
+    return this.request<UploadJobDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/complete`);
+  }
+
+  // ---- Deletion and backend view of this device's files ----
+
+  reportDeletedLocally(deviceId: string, fileId: string) {
+    return this.request("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/deleted-locally`);
+  }
+
+  deleteFromCloud(deviceId: string, fileId: string) {
+    return this.request("DELETE", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/cloud`);
+  }
+
+  syncState(deviceId: string) {
+    return this.request<{ files: BackendFileState[] }>("GET", `/api/devices/${encodeURIComponent(deviceId)}/sync-state`);
   }
 
   /** Authenticated request: refreshes the access token when needed and retries once after a 401. */

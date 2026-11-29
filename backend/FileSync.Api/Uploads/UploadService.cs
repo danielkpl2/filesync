@@ -196,6 +196,15 @@ public sealed class UploadService(
         return job;
     }
 
+    /// <summary>Aborts any active (queued/uploading) job for the file. Used before deleting a file.</summary>
+    public async Task AbortActiveForFileAsync(string deviceId, string fileId, string reason, CancellationToken ct)
+    {
+        using var _ = await locks.AcquireAsync($"file:{deviceId}/{fileId}", ct);
+        var active = await db.UploadJobs.Where(j => j.DeviceId == deviceId && j.DeviceFileId == fileId &&
+            (j.Status == JobStatuses.Queued || j.Status == JobStatuses.Uploading)).ToListAsync(ct);
+        foreach (var job in active) await AbortInternalAsync(job, reason, ct);
+    }
+
     private async Task AbortInternalAsync(UploadJob job, string? reason, CancellationToken ct)
     {
         if (job.S3UploadId is not null) await storage.AbortMultipartUploadAsync(job.ObjectKey, job.S3UploadId, ct);

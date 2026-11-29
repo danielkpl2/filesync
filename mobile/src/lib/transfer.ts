@@ -1,0 +1,55 @@
+/**
+ * The transfer executor moves the bytes of individual multipart parts to S3 (design spec sections 13 and 13.1).
+ * Orchestration enqueues parts and reacts to events; it never assumes the executor runs in the JS process.
+ * Phase 3 ships a JavaScript stand-in; Phase 4 adds native iOS (background URLSession) and Android (WorkManager)
+ * executors that implement the same interface and keep running when the app is backgrounded or killed.
+ */
+
+export interface PartTransfer {
+  jobId: string;
+  partNumber: number;
+  /** Presigned S3 PUT URL for this part. */
+  url: string;
+  /** Source file and the byte range of this part. */
+  fileUri: string;
+  offset: number;
+  length: number;
+}
+
+export type PartFailureKind =
+  /** Presigned URL expired or was rejected (HTTP 403): request a fresh URL and retry. */
+  | "url-rejected"
+  /** Could not reach S3: retry when the network is available. */
+  | "network"
+  /** Other HTTP error from S3: retry with backoff. */
+  | "http"
+  /** The source file could not be read (deleted or changed). */
+  | "file";
+
+export interface PartFailure {
+  kind: PartFailureKind;
+  status?: number;
+  message: string;
+}
+
+export interface TransferListener {
+  onPartCompleted(event: { jobId: string; partNumber: number; etag: string | null }): void;
+  onPartFailed(event: { jobId: string; partNumber: number; error: PartFailure }): void;
+}
+
+export interface TransferTaskInfo {
+  taskId: string;
+  jobId: string;
+  partNumber: number;
+  state: "queued" | "running";
+}
+
+export interface TransferExecutor {
+  /** Queues a part; the result is reported through the listener. Re-enqueuing a part replaces any queued copy. */
+  enqueuePart(part: PartTransfer): Promise<{ taskId: string }>;
+  /** Cancels all queued and running parts of a job. No events are emitted for cancelled parts. */
+  cancelJob(jobId: string): Promise<void>;
+  /** Outstanding tasks, so a relaunched app can re-attach instead of re-enqueuing. */
+  getTasks(): Promise<TransferTaskInfo[]>;
+  setListener(listener: TransferListener | null): void;
+}

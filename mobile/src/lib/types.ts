@@ -20,7 +20,12 @@ export interface LocalFile {
   lastError: string | null;
   /** Set after a cloud deletion so Auto mode does not re-upload (section 17). */
   excludeFromAutoUpload: boolean;
+  /** The user explicitly asked to upload this file (Manual mode, retry, or re-upload after cloud deletion). */
+  uploadRequested: boolean;
+  /** Tombstone: deleted on the device by the user. */
   deletedAt: number | null;
+  /** For tombstones: whether the backend has been told about the deletion. */
+  deletionReported: boolean;
   createdAt: number;
   updatedAt: number;
 }

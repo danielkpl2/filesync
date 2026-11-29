@@ -29,11 +29,18 @@ public sealed class ManifestService(AppDbContext db, TimeProvider time)
 
         foreach (var m in files)
         {
+            // Tombstoned files stay deleted: a late or replayed manifest must not resurrect them.
+            if (existing.TryGetValue(m.Id!, out var tombstoned) && tombstoned.DeletedOnDeviceAt is not null) continue;
             if (!existing.TryGetValue(m.Id!, out var file))
             {
                 file = new DeviceFile { DeviceId = deviceId, Id = m.Id! };
                 db.DeviceFiles.Add(file);
             }
+            // Content changed since the cloud copy was verified: the cloud copy is outdated until re-uploaded.
+            var modifiedAt = m.ModifiedAt?.ToUniversalTime();
+            if (file.CloudVerifiedAt is not null &&
+                (file.SizeBytes != m.SizeBytes || (modifiedAt is not null && file.ModifiedAt is not null && file.ModifiedAt != modifiedAt)))
+                file.CloudVerifiedAt = null;
             file.Filename = m.Filename!.Trim();
             file.RelativePath = (m.RelativePath ?? m.Filename!).Trim();
             file.SizeBytes = m.SizeBytes;
@@ -56,7 +63,7 @@ public sealed class ManifestService(AppDbContext db, TimeProvider time)
         if (req.IsFinalBatch)
         {
             markedAbsent = await db.DeviceFiles
-                .Where(f => f.DeviceId == deviceId && f.IsPresentOnDevice && f.LastSeenScanId != scanId)
+                .Where(f => f.DeviceId == deviceId && f.IsPresentOnDevice && f.LastSeenScanId != scanId && f.DeletedOnDeviceAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(f => f.IsPresentOnDevice, false).SetProperty(f => f.LastReportedAt, now), ct);
             device.LastManifestAt = now;
             device.LastManifestScanId = scanId;

@@ -53,6 +53,21 @@ public static class DeviceEndpoints
             return await manifests.ApplyAsync(deviceId, req, ct);
         }).RequireAuthorization(AuthSetup.DevicePolicy);
 
+        // Deletion (design spec section 17). Device-initiated local deletion; cloud deletion by the device or dashboard.
+        devices.MapPost("/{deviceId}/files/{fileId}/deleted-locally", async (string deviceId, string fileId, ClaimsPrincipal user, FileDeletionService deletions, CancellationToken ct) =>
+        {
+            user.EnsureIsDevice(deviceId);
+            var file = await deletions.MarkDeletedLocallyAsync(deviceId, fileId, ct);
+            return new { fileId = file.Id, file.DeletedOnDeviceAt };
+        }).RequireAuthorization(AuthSetup.DevicePolicy);
+
+        devices.MapDelete("/{deviceId}/files/{fileId}/cloud", async (string deviceId, string fileId, ClaimsPrincipal user, FileDeletionService deletions, CancellationToken ct) =>
+        {
+            user.EnsureCanAccessDevice(deviceId);
+            var file = await deletions.DeleteFromCloudAsync(deviceId, fileId, ct);
+            return new { fileId = file.Id, file.CloudDeletedAt };
+        });
+
         devices.MapPost("/{deviceId}/revoke", async (string deviceId, AppDbContext db, TimeProvider time, CancellationToken ct) =>
         {
             var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId, ct) ?? throw ApiException.NotFound("Device not found");

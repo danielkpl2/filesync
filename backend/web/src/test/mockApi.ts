@@ -58,6 +58,7 @@ export function file(overrides: Partial<DeviceFile> = {}): DeviceFile {
     progress: 0,
     cloudObjectKey: null,
     cloudVerifiedAt: null,
+    cloudDeletedAt: null,
     lastReportedAt: now,
     lastError: null,
     ...overrides,

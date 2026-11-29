@@ -1,11 +1,11 @@
-import { useNetworkState } from "expo-network";
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type AlertButton } from "react-native";
 import { Button, Card, colors, Segmented, styles as ui } from "@/components/ui";
+import type { DeleteTarget } from "@/lib/deletion";
 import { countByStatus, describeFile, type DisplayStatus } from "@/lib/fileStatus";
-import { connectivityLabel, networkKind, networkLabel } from "@/lib/syncPolicy";
+import { connectivityLabel, networkLabel } from "@/lib/syncPolicy";
 import { formatBytes, TEST_FILE_KINDS } from "@/lib/testFiles";
-import type { ConnectivityPolicy, SyncMode } from "@/lib/types";
+import type { ConnectivityPolicy, LocalFile, SyncMode } from "@/lib/types";
 import { useApp } from "@/state/AppProvider";
 
 const statusColor: Record<DisplayStatus, string> = {
@@ -27,16 +27,22 @@ function formatRelative(ms: number | null): string {
 
 export default function SyncScreen() {
   const app = useApp();
-  const network = networkKind(useNetworkState());
+  const network = app.network;
   const [refreshing, setRefreshing] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
   const settings = app.settings!;
+  const activeFileId = app.upload?.fileId ?? null;
 
   const rows = useMemo(
-    () => app.files.map((file) => ({ file, view: describeFile(file, settings.connectivityPolicy, network) })),
-    [app.files, settings.connectivityPolicy, network],
+    () =>
+      app.files.map((file) => ({
+        file,
+        view: describeFile(file, { policy: settings.connectivityPolicy, network, mode: settings.syncMode, activeFileId }),
+      })),
+    [app.files, settings.connectivityPolicy, settings.syncMode, network, activeFileId],
   );
   const counts = countByStatus(rows.map((r) => r.view));
+  const uploadable = rows.filter((r) => r.view.canUpload && r.file.localStatus !== "failed").map((r) => r.file.id);
 
   async function run(action: () => Promise<unknown>) {
     try {
@@ -44,6 +50,24 @@ export default function SyncScreen() {
     } catch (e) {
       Alert.alert("Something went wrong", e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /** One dialog that both picks the deletion target and confirms exactly what will be deleted. */
+  function confirmDelete(file: LocalFile) {
+    const inCloud = file.localStatus === "completed";
+    const remove = (target: DeleteTarget) => () => void run(() => app.deleteFile(file.id, target));
+    const buttons: AlertButton[] = [{ text: "Cancel", style: "cancel" }, { text: "Delete from device", style: "destructive", onPress: remove("device") }];
+    if (inCloud) {
+      buttons.push({ text: "Delete from cloud", style: "destructive", onPress: remove("cloud") });
+      buttons.push({ text: "Delete everywhere", style: "destructive", onPress: remove("everywhere") });
+    }
+    Alert.alert(
+      `Delete ${file.filename}?`,
+      inCloud
+        ? "Device: removes the file from this phone; the cloud copy is kept.\nCloud: permanently deletes the S3 copy; the file stays on this phone and is not re-uploaded automatically.\nEverywhere: both."
+        : "Removes the file from this phone. It has no cloud copy yet, and any upload in progress is cancelled.",
+      buttons,
+    );
   }
 
   async function pullToRefresh() {
@@ -85,7 +109,10 @@ export default function SyncScreen() {
             { value: "wifi-and-cellular", label: "Wi-Fi + mobile" },
           ]}
         />
-        <Text style={[ui.muted, { fontSize: 12 }]}>Uploading starts in Phase 3; for now files are inventoried and reported to the server.</Text>
+        <Text style={[ui.muted, { fontSize: 12 }]}>
+          {settings.syncMode === "auto" ? "New files upload automatically." : "Tap Upload on a file to send it."} Uploads currently run while the app is open
+          (background transfers come in Phase 4).
+        </Text>
       </Card>
 
       <Card>
@@ -97,6 +124,9 @@ export default function SyncScreen() {
           <Count label="Failed" value={counts.failed} />
           {counts.missing > 0 && <Count label="Missing" value={counts.missing} />}
         </View>
+        {uploadable.length > 1 && (
+          <Button title={`Upload all (${uploadable.length})`} onPress={() => run(() => app.uploadFiles(uploadable))} />
+        )}
         <View style={styles.actions}>
           <View style={{ flex: 1 }}>
             <Button title="Generate test file" variant="secondary" disabled={!!app.generating} onPress={() => setShowGenerator((v) => !v)} />
@@ -160,6 +190,15 @@ export default function SyncScreen() {
               <View style={[styles.progressFill, { width: `${Math.round(view.progress * 100)}%` }]} />
             </View>
           )}
+          <View style={styles.rowActions}>
+            {view.canUpload && (
+              <Button
+                title={file.localStatus === "failed" ? "Retry" : view.progress !== undefined ? "Resume" : "Upload"}
+                onPress={() => run(() => app.uploadFiles([file.id]))}
+              />
+            )}
+            <Button title="Delete" variant="secondary" onPress={() => confirmDelete(file)} />
+          </View>
         </Card>
       )}
     />
@@ -185,4 +224,5 @@ const styles = StyleSheet.create({
   filename: { fontSize: 16, fontWeight: "600", color: colors.text },
   progressTrack: { height: 6, backgroundColor: "#dbeafe", borderRadius: 3, overflow: "hidden" },
   progressFill: { height: "100%", backgroundColor: colors.primary },
+  rowActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 4 },
 });

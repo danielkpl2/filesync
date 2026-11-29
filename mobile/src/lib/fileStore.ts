@@ -97,3 +97,24 @@ function uniqueName(dir: Directory, name: string): string {
 }
 
 export const availableDiskSpace = () => Paths.availableDiskSpace;
+
+/** URI of a file in the managed directory, from its relative path. */
+export function managedFileUri(relativePath: string): string {
+  return new File(managedRoot(), ...relativePath.split("/")).uri;
+}
+
+export function deleteManagedFile(relativePath: string) {
+  const file = new File(managedRoot(), ...relativePath.split("/"));
+  if (file.exists) file.delete();
+}
+
+/** Reads a byte range of a file (used by the stand-in transfer executor to upload one part). */
+export function readFileRange(fileUri: string, offset: number, length: number): Uint8Array {
+  const handle = new File(fileUri).open();
+  try {
+    handle.offset = offset;
+    return handle.readBytes(length);
+  } finally {
+    handle.close();
+  }
+}

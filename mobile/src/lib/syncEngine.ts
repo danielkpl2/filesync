@@ -1,4 +1,4 @@
-import { ApiClient, AuthLostError, NetworkError } from "./api";
+import { ApiClient, ApiError, AuthLostError, NetworkError } from "./api";
 import { diffInventory, hasChanges, type InventoryChanges, type ScannedFile } from "./inventory";
 import { buildManifestBatches } from "./manifest";
 import type { LocalFile, Settings } from "./types";
@@ -6,6 +6,7 @@ import type { LocalFile, Settings } from "./types";
 export interface FileStorePort {
   all(): Promise<LocalFile[]>;
   applyInventory(changes: InventoryChanges): Promise<void>;
+  update(id: string, patch: Partial<Omit<LocalFile, "id">>): Promise<void>;
 }
 
 export interface SettingsPort {
@@ -80,12 +81,46 @@ export class SyncEngine {
 
   private async reportUnsafe(): Promise<ReportResult> {
     const settings = this.deps.getSettings();
-    const batches = buildManifestBatches(await this.deps.files.all(), settings, this.deps.newId());
     const result = await this.attempt(async () => {
+      await this.flushDeletionReports(settings.deviceId);
+      const batches = buildManifestBatches(await this.deps.files.all(), settings, this.deps.newId());
       for (const batch of batches) await this.deps.api.putManifest(settings.deviceId, batch);
+      await this.adoptBackendState(settings.deviceId);
     });
     if (result.ok) await this.deps.settings.set("lastManifestSync", result.at);
     return result;
+  }
+
+  /** Local deletions made while offline are reported as explicit events, never inferred from manifests. */
+  private async flushDeletionReports(deviceId: string) {
+    for (const f of await this.deps.files.all()) {
+      if (f.deletedAt === null || f.deletionReported) continue;
+      try {
+        await this.deps.api.reportDeletedLocally(deviceId, f.id);
+      } catch (e) {
+        // The backend never saw this file (e.g. deleted before the first report): nothing to report.
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      }
+      await this.deps.files.update(f.id, { deletionReported: true });
+    }
+  }
+
+  /**
+   * Applies backend-verified cloud state: files verified in S3 become synced locally (e.g. a completion whose
+   * response was lost), and files deleted from the cloud elsewhere are excluded from Auto re-upload.
+   */
+  private async adoptBackendState(deviceId: string) {
+    const { files: remote } = await this.deps.api.syncState(deviceId);
+    const byId = new Map(remote.map((r) => [r.id, r]));
+    for (const f of await this.deps.files.all()) {
+      const r = byId.get(f.id);
+      if (!r || f.deletedAt !== null) continue;
+      if (r.syncStatus === "synced" && f.localStatus !== "completed" && r.sizeBytes === f.sizeBytes) {
+        await this.deps.files.update(f.id, { localStatus: "completed", uploadedBytes: f.sizeBytes, uploadRequested: false, lastError: null });
+      } else if (r.cloudDeletedAt && f.localStatus === "completed") {
+        await this.deps.files.update(f.id, { localStatus: "queued", uploadedBytes: 0, uploadJobId: null, excludeFromAutoUpload: true, uploadRequested: false });
+      }
+    }
   }
 
   private async attempt(fn: () => Promise<unknown>): Promise<ReportResult> {

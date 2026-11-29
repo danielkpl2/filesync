@@ -1061,6 +1061,47 @@ A JavaScript timer or ordinary React Native background task is not sufficient fo
 
 Use native background transfer facilities.
 
+### 13.1 One upload pipeline for foreground and background
+
+There is **one** upload pipeline, not a foreground uploader plus a separate background uploader. Requirements:
+
+- An upload started while the app is open must keep going after the app is backgrounded, closed or killed (within OS limits, see 13.2).
+- An upload started in the background must carry on, with live progress, when the app is opened.
+
+The pipeline has two layers:
+
+1. **Orchestration (TypeScript, shared).**
+   - Decides which files to upload (Auto/Manual, connectivity policy, exclusions).
+   - Creates and starts the backend job, requests presigned part URLs, reconciles with `ListParts`, acknowledges parts, completes the upload and updates local SQLite.
+   - All state lives in SQLite, the backend and S3, never only in memory, so whichever process resumes (foreground app, relaunched app or background task) can reconstruct exactly where an upload stands.
+2. **Transfer executor (behind the `BackgroundMultipartUploader` interface below).** Moves the bytes of individual parts to S3.
+   - **Final design:** the executor is the OS background transfer service (iOS background `URLSession`, Android WorkManager) **in all cases, including while the app is in the foreground**.
+   - There is therefore no handover when the app goes to the background: the same OS-owned tasks keep running, and the foreground UI only observes them.
+   - All part URLs for a job are requested up front (valid for `PRESIGNED_URL_LIFETIME_HOURS`) and enqueued at once, so queued parts need no app execution time.
+   - When the last part finishes, the OS wakes the app or background task, which calls `complete`, refreshing the access token with the device token from secure storage if needed.
+
+**Starting work in the background:**
+- A periodic background task (`expo-background-task`, which uses WorkManager on Android and `BGTaskScheduler` on iOS) runs the TypeScript orchestration headlessly.
+- Each run rescans, reports the manifest, completes finished jobs and, in Auto mode, enqueues new uploads with the executor.
+- When the app opens, it asks the executor for outstanding tasks, reconciles with `ListParts`, shows their progress and enqueues anything missing.
+
+**Phasing:**
+- Phase 3 builds the full orchestration with a simple **JavaScript stand-in executor**. It uploads byte ranges with `fetch` while the app is in the foreground, which validates the S3 flow, resume and deletion end to end.
+- Phase 4 replaces only the executor with native Swift/Kotlin implementations, used for all uploads, and adds the background task.
+- The stand-in remains for unit tests and as a reference implementation.
+
+### 13.2 OS limits to communicate in the UI
+
+| Situation | iOS | Android |
+| --- | --- | --- |
+| App backgrounded | Queued transfers continue | Work continues |
+| App terminated by the system (memory pressure) | Transfers continue; app relaunched in background on completion | Work continues |
+| **User force-quits** (swipe away in app switcher) | **iOS cancels the app's background transfers.** They resume (missing parts only) the next time the app is opened. | Swiping from recents: work continues. **Settings → Force stop** cancels all work until the app is opened again. |
+| Starting new work while backgrounded | Only when iOS grants background task time (may wait for charging/Wi-Fi; not in Low Power Mode) | WorkManager schedules it subject to constraints; some OEM battery savers delay or kill it |
+| Device reboot | Transfers resume after the app next runs | WorkManager reschedules persisted work |
+
+In every case, durable progress is reconstructed from S3 `ListParts`, so already uploaded parts are never re-sent and missing bytes are never reported as uploaded.
+
 ### iOS
 
 Use:
@@ -1562,7 +1603,10 @@ Build the application in stages.
 
 ### Phase 3 — Foreground multipart uploads
 
+Builds the shared orchestration (section 13.1) with a JavaScript stand-in executor behind the `BackgroundMultipartUploader`-style interface. Uploads in this phase run while the app is in the foreground; the same orchestration drives the native executor in Phase 4.
+
 - Implement multipart upload orchestration.
+- Implement the transfer executor interface and the JavaScript stand-in executor.
 - Request upload jobs from backend.
 - Generate presigned URLs.
 - Upload file parts directly to S3.
@@ -1590,8 +1634,13 @@ Build the application in stages.
 
 ### Phase 4 — Background uploads
 
+Replaces the Phase 3 stand-in executor with native executors used for **all** uploads, foreground and background (section 13.1), and adds headless background runs of the orchestration.
+
 - Implement native iOS background URLSession uploads.
 - Implement Android WorkManager / foreground worker uploads.
+- Use the native executors for foreground uploads too, so uploads started in the foreground continue after the app is backgrounded, closed or killed.
+- Add a periodic background task (`expo-background-task`) that rescans, reports, completes finished jobs and enqueues Auto-mode uploads headlessly.
+- Show OS limits in the UI (section 13.2), e.g. that transfers resume on next launch after an iOS force-quit.
 - Persist native task mappings.
 - Handle background completion callbacks.
 - Recover tasks after application relaunch.
@@ -1603,6 +1652,7 @@ Build the application in stages.
 
 - Auto mode schedules uploads.
 - Uploads continue when backgrounded where permitted by the OS.
+- An upload started in the foreground continues after the app is closed, and an upload started in the background shows live progress when the app is opened.
 - Interrupted uploads recover.
 - Manual mode does not automatically start queued uploads.
 - Connectivity restrictions are respected.

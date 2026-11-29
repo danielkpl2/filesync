@@ -1,18 +1,34 @@
 import * as Crypto from "expo-crypto";
+import { fetch as expoFetch } from "expo/fetch";
+import * as Network from "expo-network";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { ApiClient, ApiError, AuthLostError, NetworkError } from "@/lib/api";
 import { appVersion, defaultApiUrl, defaultDeviceName, platform } from "@/lib/config";
 import { FileRepo, openDb, SettingsRepo } from "@/lib/db";
-import { availableDiskSpace, generateTestFile, importFiles, scanManagedFiles } from "@/lib/fileStore";
+import { deleteFile as runDelete, type DeleteTarget } from "@/lib/deletion";
+import {
+  availableDiskSpace,
+  deleteManagedFile,
+  generateTestFile,
+  importFiles,
+  managedFileUri,
+  readFileRange,
+  scanManagedFiles,
+} from "@/lib/fileStore";
+import { JsTransferExecutor } from "@/lib/jsTransferExecutor";
 import { secureCredentialStore } from "@/lib/secureCredentials";
 import { normalizeApiUrl } from "@/lib/settings";
 import { SyncEngine, type ReportResult } from "@/lib/syncEngine";
+import { networkKind, type NetworkKind } from "@/lib/syncPolicy";
 import { formatBytes, type TestFileKind } from "@/lib/testFiles";
 import type { ConnectivityPolicy, LocalFile, Settings, SyncMode } from "@/lib/types";
+import { UploadCoordinator, type UploadStatus } from "@/lib/uploadCoordinator";
 
 /** Periodic inventory report while the app is in the foreground. */
 const REPORT_INTERVAL_MS = 60_000;
+/** Upload progress refreshes the file list at most this often. */
+const UI_REFRESH_MS = 300;
 
 type AuthStatus = "loading" | "signed-out" | "signed-in";
 
@@ -21,12 +37,15 @@ interface Services {
   engine: SyncEngine;
   files: FileRepo;
   settingsRepo: SettingsRepo;
+  uploads: UploadCoordinator;
 }
 
 interface AppContextValue {
   status: AuthStatus;
   settings: Settings | null;
   files: LocalFile[];
+  network: NetworkKind;
+  upload: UploadStatus | null;
   lastReport: ReportResult | null;
   generating: { name: string; progress: number } | null;
   signIn(apiUrl: string, password: string): Promise<void>;
@@ -36,6 +55,8 @@ interface AppContextValue {
   generate(kind: TestFileKind): Promise<void>;
   importFromDevice(): Promise<number>;
   refresh(): Promise<void>;
+  uploadFiles(fileIds: string[]): Promise<void>;
+  deleteFile(fileId: string, target: DeleteTarget): Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -50,10 +71,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [files, setFiles] = useState<LocalFile[]>([]);
+  const [network, setNetwork] = useState<NetworkKind>("none");
+  const [upload, setUpload] = useState<UploadStatus | null>(null);
   const [lastReport, setLastReport] = useState<ReportResult | null>(null);
   const [generating, setGenerating] = useState<{ name: string; progress: number } | null>(null);
   const settingsRef = useRef<Settings | null>(null);
+  const networkRef = useRef<NetworkKind>("none");
   const services = useRef<Services | null>(null);
+  const uiTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const applySettings = useCallback((next: Settings) => {
     settingsRef.current = next;
@@ -68,30 +93,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [applySettings],
   );
 
-  const reloadFiles = useCallback(async () => setFiles(await services.current!.files.live()), []);
-
-  /** Runs a sync operation, handling sign-out if the device token was revoked. */
-  const guarded = useCallback(async (op: (s: Services) => Promise<ReportResult | void>, isManifest = false) => {
+  const reloadFiles = useCallback(async () => {
     const s = services.current;
     if (!s) return;
-    try {
-      const result = await op(s);
-      if (result) {
-        setLastReport(result);
-        if (isManifest && result.ok && settingsRef.current) applySettings({ ...settingsRef.current, lastManifestSync: result.at });
+    setFiles(await s.files.live());
+    setUpload(s.uploads.status());
+  }, []);
+
+  /** Coalesces frequent change notifications (upload progress) into one UI refresh. */
+  const scheduleReload = useCallback(() => {
+    if (uiTimer.current) return;
+    uiTimer.current = setTimeout(() => {
+      uiTimer.current = null;
+      void reloadFiles();
+    }, UI_REFRESH_MS);
+  }, [reloadFiles]);
+
+  /** Runs a sync operation, handling sign-out if the device token was revoked. */
+  const guarded = useCallback(
+    async (op: (s: Services) => Promise<ReportResult | void>, isManifest = false) => {
+      const s = services.current;
+      if (!s) return;
+      try {
+        const result = await op(s);
+        if (result) {
+          setLastReport(result);
+          if (isManifest && result.ok && settingsRef.current) applySettings({ ...settingsRef.current, lastManifestSync: result.at });
+        }
+      } catch (e) {
+        if (!(e instanceof AuthLostError)) throw e;
+      } finally {
+        await reloadFiles();
       }
-    } catch (e) {
-      if (!(e instanceof AuthLostError)) throw e;
-    } finally {
-      await reloadFiles();
-    }
-  }, [applySettings, reloadFiles]);
+    },
+    [applySettings, reloadFiles],
+  );
 
-  const refresh = useCallback(() => guarded((s) => s.engine.scanAndReport(), true), [guarded]);
+  const refresh = useCallback(
+    () =>
+      guarded(async (s) => {
+        const result = await s.engine.scanAndReport();
+        // The inventory or backend state may have changed what should be uploading.
+        await s.uploads.conditionsChanged();
+        return result;
+      }, true),
+    [guarded],
+  );
 
-  // One-time initialisation: database, settings, services, existing credentials.
+  // One-time initialisation: database, settings, services, network monitoring, existing credentials.
   useEffect(() => {
     let cancelled = false;
+    let networkSub: { remove(): void } | null = null;
     (async () => {
       const db = await openDb();
       const settingsRepo = new SettingsRepo(db);
@@ -113,7 +165,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
         newId: Crypto.randomUUID,
         appVersion,
       });
-      services.current = { api, engine, files: fileRepo, settingsRepo };
+      // Phase 3 stand-in executor; Phase 4 swaps in native background executors with the same interface.
+      const executor = new JsTransferExecutor({
+        readRange: readFileRange,
+        put: async (url, body, signal) => {
+          // expo/fetch sends typed arrays as raw bytes (normalizeBodyInitAsync), though its BodyInit typing omits them.
+          const res = await expoFetch(url, { method: "PUT", body: body as unknown as BodyInit, signal });
+          return { status: res.status, etag: res.headers.get("etag") };
+        },
+      });
+      const uploads = new UploadCoordinator({
+        api,
+        files: fileRepo,
+        executor,
+        getSettings: () => settingsRef.current!,
+        getNetwork: () => networkRef.current,
+        fileUri: managedFileUri,
+        requestReport: () => engine.scanAndReport(),
+        onChange: scheduleReload,
+        onAuthLost: () => setStatus("signed-out"),
+      });
+      services.current = { api, engine, files: fileRepo, settingsRepo, uploads };
+
+      const applyNetwork = (state: Network.NetworkState) => {
+        const kind = networkKind(state);
+        if (kind === networkRef.current) return;
+        networkRef.current = kind;
+        setNetwork(kind);
+        void uploads.conditionsChanged();
+      };
+      applyNetwork(await Network.getNetworkStateAsync());
+      networkSub = Network.addNetworkStateListener(applyNetwork);
 
       await engine.rescan();
       if (cancelled) return;
@@ -122,12 +204,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })();
     return () => {
       cancelled = true;
+      networkSub?.remove();
     };
-  }, [applySettings, reloadFiles]);
+  }, [applySettings, reloadFiles, scheduleReload]);
 
-  // While signed in: report now, periodically, and whenever the app returns to the foreground.
+  // While signed in: uploads run, and the inventory is reported now, periodically and on foregrounding.
   useEffect(() => {
     if (status !== "signed-in") return;
+    services.current?.uploads.start();
     void refresh();
     const timer = setInterval(() => {
       if (AppState.currentState === "active") void refresh();
@@ -138,6 +222,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       clearInterval(timer);
       sub.remove();
+      void services.current?.uploads.stop();
     };
   }, [status, refresh]);
 
@@ -161,26 +246,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    await services.current?.uploads.stop();
     await services.current?.api.deviceLogout();
     setLastReport(null);
     setStatus("signed-out");
   }, []);
 
-  const setSyncMode = useCallback(
-    async (mode: SyncMode) => {
-      await updateSetting("syncMode", mode);
+  const changeSetting = useCallback(
+    async <K extends "syncMode" | "connectivityPolicy">(key: K, value: Settings[K]) => {
+      await updateSetting(key, value);
+      await services.current?.uploads.conditionsChanged();
       await guarded((s) => s.engine.heartbeat());
     },
     [updateSetting, guarded],
   );
 
-  const setConnectivityPolicy = useCallback(
-    async (policy: ConnectivityPolicy) => {
-      await updateSetting("connectivityPolicy", policy);
-      await guarded((s) => s.engine.heartbeat());
-    },
-    [updateSetting, guarded],
-  );
+  const setSyncMode = useCallback((mode: SyncMode) => changeSetting("syncMode", mode), [changeSetting]);
+  const setConnectivityPolicy = useCallback((policy: ConnectivityPolicy) => changeSetting("connectivityPolicy", policy), [changeSetting]);
 
   const generate = useCallback(
     async (kind: TestFileKind) => {
@@ -213,9 +295,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return imported.length;
   }, [refresh]);
 
+  const uploadFiles = useCallback(
+    async (fileIds: string[]) => {
+      await services.current?.uploads.requestUpload(fileIds);
+      await reloadFiles();
+    },
+    [reloadFiles],
+  );
+
+  const deleteFile = useCallback(
+    async (fileId: string, target: DeleteTarget) => {
+      const s = services.current;
+      if (!s) return;
+      try {
+        await runDelete(
+          {
+            api: s.api,
+            files: s.files,
+            deviceId: () => settingsRef.current!.deviceId,
+            cancelUpload: (id) => s.uploads.cancelFile(id),
+            deleteLocalFile: deleteManagedFile,
+          },
+          fileId,
+          target,
+        );
+      } finally {
+        await reloadFiles();
+        void s.uploads.conditionsChanged();
+      }
+    },
+    [reloadFiles],
+  );
+
   const value = useMemo<AppContextValue>(
-    () => ({ status, settings, files, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, generate, importFromDevice, refresh }),
-    [status, settings, files, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, generate, importFromDevice, refresh],
+    () => ({
+      status,
+      settings,
+      files,
+      network,
+      upload,
+      lastReport,
+      generating,
+      signIn,
+      signOut,
+      setSyncMode,
+      setConnectivityPolicy,
+      generate,
+      importFromDevice,
+      refresh,
+      uploadFiles,
+      deleteFile,
+    }),
+    [status, settings, files, network, upload, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, generate, importFromDevice, refresh, uploadFiles, deleteFile],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

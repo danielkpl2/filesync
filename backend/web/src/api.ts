@@ -38,6 +38,7 @@ export interface DeviceFile {
   progress: number;
   cloudObjectKey: string | null;
   cloudVerifiedAt: string | null;
+  cloudDeletedAt: string | null;
   lastReportedAt: string;
   lastError: string | null;
 }

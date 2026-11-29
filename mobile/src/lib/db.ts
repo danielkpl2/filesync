@@ -45,6 +45,10 @@ const MIGRATIONS = [
   );
   CREATE INDEX ix_transfer_tasks_file ON transfer_tasks (local_file_id);
   `,
+  `
+  ALTER TABLE local_files ADD COLUMN upload_requested INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE local_files ADD COLUMN deletion_reported INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
 
 export async function openDb(name = "sync.db"): Promise<Db> {
@@ -95,10 +99,35 @@ interface FileRow {
   upload_job_id: string | null;
   last_error: string | null;
   exclude_from_auto_upload: number;
+  upload_requested: number;
   deleted_at: number | null;
+  deletion_reported: number;
   created_at: number;
   updated_at: number;
 }
+
+/** LocalFile property -> column, for partial updates. */
+const COLUMNS: Record<Exclude<keyof LocalFile, "id">, keyof FileRow> = {
+  relativePath: "relative_path",
+  filename: "filename",
+  sizeBytes: "size_bytes",
+  mimeType: "mime_type",
+  modifiedAt: "modified_at",
+  checksumSha256: "checksum_sha256",
+  isPresentLocally: "is_present_locally",
+  localStatus: "local_status",
+  uploadedBytes: "uploaded_bytes",
+  uploadJobId: "upload_job_id",
+  lastError: "last_error",
+  excludeFromAutoUpload: "exclude_from_auto_upload",
+  uploadRequested: "upload_requested",
+  deletedAt: "deleted_at",
+  deletionReported: "deletion_reported",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+};
+
+const toDb = (value: unknown) => (typeof value === "boolean" ? (value ? 1 : 0) : (value as string | number | null));
 
 const fromRow = (r: FileRow): LocalFile => ({
   id: r.id,
@@ -114,7 +143,9 @@ const fromRow = (r: FileRow): LocalFile => ({
   uploadJobId: r.upload_job_id,
   lastError: r.last_error,
   excludeFromAutoUpload: r.exclude_from_auto_upload === 1,
+  uploadRequested: r.upload_requested === 1,
   deletedAt: r.deleted_at,
+  deletionReported: r.deletion_reported === 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -133,7 +164,9 @@ const toParams = (f: LocalFile) => [
   f.uploadJobId,
   f.lastError,
   f.excludeFromAutoUpload ? 1 : 0,
+  f.uploadRequested ? 1 : 0,
   f.deletedAt,
+  f.deletionReported ? 1 : 0,
   f.createdAt,
   f.updatedAt,
 ];
@@ -141,15 +174,15 @@ const toParams = (f: LocalFile) => [
 const UPSERT = `
   INSERT INTO local_files (id, relative_path, filename, size_bytes, mime_type, modified_at, checksum_sha256,
     is_present_locally, local_status, uploaded_bytes, upload_job_id, last_error, exclude_from_auto_upload,
-    deleted_at, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    upload_requested, deleted_at, deletion_reported, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (id) DO UPDATE SET
     relative_path = excluded.relative_path, filename = excluded.filename, size_bytes = excluded.size_bytes,
     mime_type = excluded.mime_type, modified_at = excluded.modified_at, checksum_sha256 = excluded.checksum_sha256,
     is_present_locally = excluded.is_present_locally, local_status = excluded.local_status,
     uploaded_bytes = excluded.uploaded_bytes, upload_job_id = excluded.upload_job_id, last_error = excluded.last_error,
-    exclude_from_auto_upload = excluded.exclude_from_auto_upload, deleted_at = excluded.deleted_at,
-    updated_at = excluded.updated_at`;
+    exclude_from_auto_upload = excluded.exclude_from_auto_upload, upload_requested = excluded.upload_requested,
+    deleted_at = excluded.deleted_at, deletion_reported = excluded.deletion_reported, updated_at = excluded.updated_at`;
 
 export class FileRepo {
   constructor(private readonly db: Db) {}
@@ -164,15 +197,37 @@ export class FileRepo {
     return (await this.all()).filter((f) => f.deletedAt === null);
   }
 
+  async get(id: string): Promise<LocalFile | null> {
+    const row = await this.db.getFirstAsync<FileRow>("SELECT * FROM local_files WHERE id = ?", id);
+    return row ? fromRow(row) : null;
+  }
+
+  /** Updates only the given fields, so concurrent writers (scanner, uploader) don't overwrite each other. */
+  async update(id: string, patch: Partial<Omit<LocalFile, "id">>): Promise<void> {
+    const entries = Object.entries({ ...patch, updatedAt: patch.updatedAt ?? Date.now() }) as [keyof typeof COLUMNS, unknown][];
+    const sets = entries.map(([key]) => `${COLUMNS[key]} = ?`).join(", ");
+    await this.db.runAsync(`UPDATE local_files SET ${sets} WHERE id = ?`, ...entries.map(([, v]) => toDb(v)), id);
+  }
+
   async applyInventory(changes: InventoryChanges): Promise<void> {
-    const files = [...changes.inserted, ...changes.changed, ...changes.restored, ...changes.missing];
-    if (files.length === 0) return;
+    const upserts = [...changes.inserted, ...changes.changed];
+    const presence = [...changes.restored, ...changes.missing];
+    if (upserts.length + presence.length === 0) return;
     await this.db.withExclusiveTransactionAsync(async (txn) => {
       const stmt = await txn.prepareAsync(UPSERT);
       try {
-        for (const f of files) await stmt.executeAsync(toParams(f));
+        for (const f of upserts) await stmt.executeAsync(toParams(f));
       } finally {
         await stmt.finalizeAsync();
+      }
+      // Only touch presence for restored/missing files, so concurrent upload progress isn't overwritten.
+      for (const f of presence) {
+        await txn.runAsync(
+          "UPDATE local_files SET is_present_locally = ?, updated_at = ? WHERE id = ?",
+          f.isPresentLocally ? 1 : 0,
+          f.updatedAt,
+          f.id,
+        );
       }
     });
   }

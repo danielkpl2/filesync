@@ -1,6 +1,6 @@
 import { describeFile } from "../fileStatus";
 import { normalizeApiUrl, parseSettings } from "../settings";
-import { networkKind, shouldAutoUpload, transferBlock } from "../syncPolicy";
+import { isUploadEligible, networkKind, shouldAutoUpload, transferBlock } from "../syncPolicy";
 import { fillPseudoRandom, nextTestFileName } from "../testFiles";
 import type { LocalFile } from "../types";
 
@@ -70,18 +70,59 @@ describe("normalizeApiUrl", () => {
 });
 
 describe("describeFile", () => {
-  const base = { isPresentLocally: true, localStatus: "queued", sizeBytes: 100, uploadedBytes: 0 } as LocalFile;
+  const base = {
+    id: "f",
+    isPresentLocally: true,
+    localStatus: "queued",
+    sizeBytes: 100,
+    uploadedBytes: 0,
+    deletedAt: null,
+    uploadRequested: false,
+    excludeFromAutoUpload: false,
+    uploadJobId: null,
+    lastError: null,
+  } as unknown as LocalFile;
+  const ctx = { policy: "wifi-only" as const, network: "wifi" as const, mode: "auto" as const, activeFileId: null };
 
-  it("explains why a waiting file is not moving", () => {
-    expect(describeFile(base, "wifi-only", "cellular").label).toBe("… Waiting for Wi-Fi");
-    expect(describeFile(base, "wifi-only", "none").label).toBe("… Waiting for network");
-    expect(describeFile(base, "wifi-only", "wifi").label).toBe("… Waiting to upload");
+  it("explains why a queued file is not moving", () => {
+    expect(describeFile(base, { ...ctx, network: "cellular" }).label).toBe("… Waiting for Wi-Fi");
+    expect(describeFile(base, { ...ctx, network: "none" }).label).toBe("… Waiting for network");
+    expect(describeFile(base, ctx).label).toBe("… Queued for upload");
   });
 
-  it("shows progress, synced and missing states", () => {
-    expect(describeFile({ ...base, localStatus: "uploading", uploadedBytes: 65 }, "wifi-only", "wifi")).toMatchObject({ label: "↑ Uploading 65%", progress: 0.65 });
-    expect(describeFile({ ...base, localStatus: "completed" }, "wifi-only", "wifi").label).toBe("✓ Synced");
-    expect(describeFile({ ...base, isPresentLocally: false }, "wifi-only", "wifi").status).toBe("missing");
+  it("offers Upload in Manual mode", () => {
+    expect(describeFile(base, { ...ctx, mode: "manual" })).toMatchObject({ label: "… Waiting to upload", canUpload: true });
+    expect(describeFile({ ...base, uploadRequested: true }, { ...ctx, mode: "manual" }).canUpload).toBe(false);
+  });
+
+  it("distinguishes the active upload from a paused one", () => {
+    const partial = { ...base, localStatus: "uploading" as const, uploadedBytes: 65 };
+    expect(describeFile(partial, { ...ctx, activeFileId: "f" })).toMatchObject({ label: "↑ Uploading 65%", progress: 0.65, canUpload: false });
+    expect(describeFile(partial, { ...ctx, mode: "manual" })).toMatchObject({ label: "‖ Paused 65%", canUpload: true });
+    expect(describeFile(partial, { ...ctx, network: "cellular" }).label).toBe("‖ Paused 65% — waiting for Wi-Fi");
+  });
+
+  it("shows device-only files after a cloud deletion", () => {
+    expect(describeFile({ ...base, excludeFromAutoUpload: true }, ctx)).toMatchObject({ label: "Device only (removed from cloud)", canUpload: true });
+  });
+
+  it("shows synced, failed and missing states", () => {
+    expect(describeFile({ ...base, localStatus: "completed" }, ctx).label).toBe("✓ Synced");
+    expect(describeFile({ ...base, localStatus: "failed", lastError: "boom" }, ctx)).toMatchObject({ label: "! Failed: boom", canUpload: true });
+    expect(describeFile({ ...base, isPresentLocally: false }, ctx).status).toBe("missing");
+  });
+});
+
+describe("isUploadEligible", () => {
+  const f = { deletedAt: null, isPresentLocally: true, localStatus: "queued", uploadRequested: false, excludeFromAutoUpload: false } as unknown as LocalFile;
+  it("follows Auto/Manual, requests and exclusions", () => {
+    expect(isUploadEligible(f, "auto")).toBe(true);
+    expect(isUploadEligible(f, "manual")).toBe(false);
+    expect(isUploadEligible({ ...f, uploadRequested: true }, "manual")).toBe(true);
+    expect(isUploadEligible({ ...f, excludeFromAutoUpload: true }, "auto")).toBe(false);
+    expect(isUploadEligible({ ...f, localStatus: "completed" }, "auto")).toBe(false);
+    expect(isUploadEligible({ ...f, isPresentLocally: false }, "auto")).toBe(false);
+    expect(isUploadEligible({ ...f, deletedAt: 1 }, "auto")).toBe(false);
   });
 });
 

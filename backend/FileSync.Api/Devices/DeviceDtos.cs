@@ -57,6 +57,7 @@ public sealed record DeviceFileDto(
     double Progress,
     string? CloudObjectKey,
     DateTime? CloudVerifiedAt,
+    DateTime? CloudDeletedAt,
     DateTime LastReportedAt,
     string? LastError);
 

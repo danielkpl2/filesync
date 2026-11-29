@@ -1,5 +1,5 @@
-import { transferBlock, type NetworkKind } from "./syncPolicy";
-import type { ConnectivityPolicy, LocalFile } from "./types";
+import { isUploadEligible, transferBlock, type NetworkKind } from "./syncPolicy";
+import type { ConnectivityPolicy, LocalFile, SyncMode } from "./types";
 
 export type DisplayStatus = "synced" | "uploading" | "waiting" | "failed" | "missing";
 
@@ -8,26 +8,46 @@ export interface FileStatusView {
   /** Icon + text, so status never relies on colour alone. */
   label: string;
   progress?: number;
+  /** Whether the user can start (or resume/retry) this upload manually. */
+  canUpload: boolean;
 }
 
-/** What to show for a file on the sync screen, including why a waiting file is not moving. */
-export function describeFile(file: LocalFile, policy: ConnectivityPolicy, network: NetworkKind): FileStatusView {
-  if (!file.isPresentLocally) return { status: "missing", label: "⚠ Missing on device" };
-  switch (file.localStatus) {
-    case "completed":
-      return { status: "synced", label: "✓ Synced" };
-    case "uploading": {
-      const progress = file.sizeBytes > 0 ? Math.min(1, file.uploadedBytes / file.sizeBytes) : 0;
-      return { status: "uploading", label: `↑ Uploading ${Math.round(progress * 100)}%`, progress };
-    }
-    case "failed":
-      return { status: "failed", label: "! Failed" };
-    default: {
-      const block = transferBlock(policy, network);
-      const label = block === "waiting-for-wifi" ? "… Waiting for Wi-Fi" : block === "waiting-for-network" ? "… Waiting for network" : "… Waiting to upload";
-      return { status: "waiting", label };
-    }
+export interface StatusContext {
+  policy: ConnectivityPolicy;
+  network: NetworkKind;
+  mode: SyncMode;
+  /** File currently transferring, if any. */
+  activeFileId: string | null;
+}
+
+const percent = (f: LocalFile) => (f.sizeBytes > 0 ? Math.min(1, f.uploadedBytes / f.sizeBytes) : 0);
+
+/** What to show for a file on the sync screen, including why a non-moving file is waiting. */
+export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusView {
+  if (!file.isPresentLocally) return { status: "missing", label: "⚠ Missing on device", canUpload: false };
+  if (file.localStatus === "completed") return { status: "synced", label: "✓ Synced", canUpload: false };
+  if (file.localStatus === "failed") {
+    return { status: "failed", label: `! Failed${file.lastError ? `: ${file.lastError}` : ""}`, canUpload: true };
   }
+
+  const progress = percent(file);
+  const pct = `${Math.round(progress * 100)}%`;
+  if (ctx.activeFileId === file.id) return { status: "uploading", label: `↑ Uploading ${pct}`, progress, canUpload: false };
+
+  const block = transferBlock(ctx.policy, ctx.network);
+  const eligible = isUploadEligible(file, ctx.mode);
+  const reason = block === "waiting-for-wifi" ? "waiting for Wi-Fi" : block === "waiting-for-network" ? "waiting for network" : null;
+  const retrying = file.lastError ? ` (retrying: ${file.lastError})` : "";
+
+  if (file.localStatus === "uploading" || file.uploadedBytes > 0) {
+    if (!eligible) return { status: "uploading", label: `‖ Paused ${pct}`, progress, canUpload: true };
+    return { status: "uploading", label: `‖ Paused ${pct} — ${reason ?? `resuming soon${retrying}`}`, progress, canUpload: false };
+  }
+  if (file.excludeFromAutoUpload && !file.uploadRequested) {
+    return { status: "waiting", label: "Device only (removed from cloud)", canUpload: true };
+  }
+  if (!eligible) return { status: "waiting", label: "… Waiting to upload", canUpload: true };
+  return { status: "waiting", label: reason ? `… Waiting for ${reason.replace("waiting for ", "")}` : `… Queued for upload${retrying}`, canUpload: false };
 }
 
 export function countByStatus(views: FileStatusView[]): Record<DisplayStatus, number> {

@@ -12,9 +12,17 @@ class MemoryFiles {
       this.files = [...this.files.filter((x) => x.id !== f.id), f];
     }
   };
+  update = async (id: string, patch: Partial<LocalFile>) => {
+    this.files = this.files.map((f) => (f.id === id ? { ...f, ...patch } : f));
+  };
 }
 
-function setup(scan: ScannedFile[], putManifest: (m: ManifestRequest) => Promise<unknown>) {
+function setup(
+  scan: ScannedFile[],
+  putManifest: (m: ManifestRequest) => Promise<unknown>,
+  remote: Record<string, unknown>[] = [],
+  reportDeletedLocally: (id: string) => Promise<unknown> = async () => ({}),
+) {
   const files = new MemoryFiles();
   const stored: Partial<Settings> = {};
   const settings: Settings = {
@@ -25,7 +33,12 @@ function setup(scan: ScannedFile[], putManifest: (m: ManifestRequest) => Promise
     connectivityPolicy: "wifi-only",
     lastManifestSync: null,
   };
-  const api = { putManifest: jest.fn((_id: string, m: ManifestRequest) => putManifest(m)), heartbeat: jest.fn(async () => ({})) };
+  const api = {
+    putManifest: jest.fn((_id: string, m: ManifestRequest) => putManifest(m)),
+    heartbeat: jest.fn(async () => ({})),
+    syncState: jest.fn(async () => ({ files: remote })),
+    reportDeletedLocally: jest.fn((_d: string, id: string) => reportDeletedLocally(id)),
+  };
   let n = 0;
   const engine = new SyncEngine({
     api: api as unknown as ApiClient,
@@ -78,4 +91,64 @@ describe("SyncEngine", () => {
     await Promise.all([engine.scanAndReport(), engine.scanAndReport(), engine.scanAndReport()]);
     expect(maxActive).toBe(1);
   });
+
+  it("reports pending local deletions before the manifest", async () => {
+    const order: string[] = [];
+    const { engine, files } = setup(
+      [],
+      async () => void order.push("manifest"),
+      [],
+      async (id) => void order.push(`deleted:${id}`),
+    );
+    await engine.rescan();
+    files.files = [{ ...tombstone("gone"), deletionReported: false }, { ...tombstone("old"), deletionReported: true }];
+    await engine.scanAndReport();
+    expect(order).toEqual(["deleted:gone", "manifest"]);
+    expect(files.files.find((f) => f.id === "gone")!.deletionReported).toBe(true);
+  });
+
+  it("adopts backend-verified sync and cloud deletions", async () => {
+    const { engine, files } = setup([scanned("a.bin"), scanned("b.bin"), scanned("c.bin")], async () => undefined);
+    await engine.rescan();
+    const [a, b, c] = [...files.files].sort((x, y) => x.filename.localeCompare(y.filename));
+    await files.update(a.id, { localStatus: "uploading" });
+    await files.update(b.id, { localStatus: "completed" });
+    await files.update(c.id, { localStatus: "uploading" });
+    const remote = [
+      { id: a.id, syncStatus: "synced", sizeBytes: 10, cloudDeletedAt: null },
+      { id: b.id, syncStatus: "waiting", sizeBytes: 10, cloudDeletedAt: "2026-11-29T00:00:00Z" },
+      // Backend still verified an older version with a different size: don't adopt.
+      { id: c.id, syncStatus: "synced", sizeBytes: 999, cloudDeletedAt: null },
+    ];
+    const second = setup([scanned("a.bin"), scanned("b.bin"), scanned("c.bin")], async () => undefined, remote);
+    second.files.files = files.files;
+    await second.engine.scanAndReport();
+    const byId = new Map(second.files.files.map((f) => [f.id, f]));
+    expect(byId.get(a.id)).toMatchObject({ localStatus: "completed", uploadedBytes: 10 });
+    expect(byId.get(b.id)).toMatchObject({ localStatus: "queued", excludeFromAutoUpload: true });
+    expect(byId.get(c.id)!.localStatus).toBe("uploading");
+  });
 });
+
+function tombstone(id: string): LocalFile {
+  return {
+    id,
+    relativePath: `test-files/${id}.bin`,
+    filename: `${id}.bin`,
+    sizeBytes: 1,
+    mimeType: "application/octet-stream",
+    modifiedAt: 1,
+    checksumSha256: null,
+    isPresentLocally: false,
+    localStatus: "queued",
+    uploadedBytes: 0,
+    uploadJobId: null,
+    lastError: null,
+    excludeFromAutoUpload: false,
+    uploadRequested: false,
+    deletedAt: 5,
+    deletionReported: false,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
