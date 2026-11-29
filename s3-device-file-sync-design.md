@@ -1,0 +1,2158 @@
+# S3 Device File Sync
+
+**Rough design specification · Version 2.0**
+
+**Technology:** React Native / Expo, ASP.NET Core / C#, React, SQLite, Amazon S3.
+
+**Goal:** Build a simple end-to-end file synchronisation system that allows Android and iOS devices to upload files to S3 reliably, including in the background, with a web dashboard for monitoring devices, files, and synchronisation progress.
+
+The initial implementation is one-way synchronisation (device → cloud), with two-way synchronisation (device ↔ cloud) described as a subsequent extension.
+
+---
+
+## 1. Overview
+
+Build a system consisting of three main components.
+
+### 1. Mobile application
+
+React Native + Expo, targeting Android and iOS.
+
+Responsibilities:
+
+- Discover and manage files within an app-managed directory.
+- Generate test files (images, videos and arbitrary binary files).
+- Maintain a persistent local SQLite database.
+- Maintain a durable upload queue.
+- Report device inventory and file state to the backend.
+- Upload files to S3 using multipart uploads.
+- Support background uploads when the app is backgrounded or closed, subject to OS restrictions.
+- Allow users to choose between Auto and Manual synchronisation.
+- Allow users to choose Wi-Fi-only or Wi-Fi-and-mobile-data connectivity.
+- Display local files, their synchronisation status and upload progress.
+- Allow users to delete files from the device, from the cloud, or both (see section 17).
+
+### 2. Backend API
+
+ASP.NET Core / C#.
+
+Responsibilities:
+
+- Authenticate users and devices.
+- Register devices.
+- Maintain a central inventory of files reported by each device.
+- Persist device and file metadata in SQLite.
+- Manage S3 multipart upload lifecycles.
+- Generate presigned URLs for individual multipart upload parts.
+- Reconcile upload progress against S3.
+- Expose device, file and synchronisation information to the web dashboard.
+- Maintain a record of completed uploads and their associated devices.
+- Execute cloud file deletions and queue device deletion commands.
+- Eventually support cloud inventory and download coordination for two-way synchronisation.
+
+### 3. Web dashboard
+
+React + TypeScript.
+
+Responsibilities:
+
+- Password-protected access.
+- Display registered devices.
+- Display files reported by each device.
+- Show files waiting to be uploaded.
+- Show files currently uploading and their progress.
+- Show completed/synced files.
+- Display device connectivity and last-seen information.
+- Delete files from the cloud and request deletion of files on a device.
+- Eventually show cloud-only files and per-device synchronisation state.
+
+The application should be deliberately simple. The objective is to demonstrate reliable background file synchronisation rather than build a fully featured cloud storage product.
+
+## 2. High-level architecture
+
+```text
+                 +-----------------------------+
+                 |       React Dashboard       |
+                 |                             |
+                 | - Login                     |
+                 | - Device list               |
+                 | - Device file inventory     |
+                 | - Upload progress           |
+                 | - Sync status               |
+                 +--------------+--------------+
+                                |
+                                | HTTPS / JWT
+                                |
+                 +--------------v--------------+
+                 |       ASP.NET Core API      |
+                 |                             |
+                 | - Authentication            |
+                 | - Device registration       |
+                 | - Device inventory          |
+                 | - Upload job management     |
+                 | - Multipart upload API      |
+                 | - S3 reconciliation         |
+                 | - Dashboard API             |
+                 +---------+-----------+-------+
+                           |           |
+                  +--------v---+   +---v----------------+
+                  | SQLite DB  |   | Amazon S3         |
+                  |            |   |                   |
+                  | Devices    |   | Multipart uploads |
+                  | DeviceFiles|   | Uploaded parts    |
+                  | UploadJobs |   | Completed objects |
+                  | CloudFiles |   |                   |
+                  +------------+   +-------------------+
+                           ^
+                           |
+                           | HTTPS / JWT
+                           |
+                 +---------+-------------------+
+                 | React Native / Expo App     |
+                 |                             |
+                 | - Login                     |
+                 | - Auto / Manual             |
+                 | - Connectivity preferences  |
+                 | - Local file inventory      |
+                 | - Upload queue              |
+                 | - Background transfers      |
+                 +--------------+--------------+
+                                |
+                         +------v------+
+                         | Local SQLite|
+                         |             |
+                         | Files       |
+                         | Queue       |
+                         | Settings    |
+                         | Task state  |
+                         +-------------+
+```
+
+### Sources of truth
+
+An important architectural distinction is that the mobile app, backend and S3 each have different responsibilities.
+
+| Information | Source of truth |
+| --- | --- |
+| Actual local file contents | Device filesystem |
+| Local file inventory and transfer queue | Mobile SQLite |
+| Device-reported inventory | Backend SQLite |
+| Device registration and metadata | Backend SQLite |
+| Upload/download job metadata | Backend SQLite |
+| Accepted multipart upload parts | Amazon S3 |
+| Completed cloud objects | Amazon S3 |
+| Cloud object inventory | S3, indexed by backend |
+| Currently transmitted bytes | Native transfer callbacks (best effort) |
+
+**The backend must maintain its own device file inventory.**
+
+S3 cannot tell us about files that exist on a device but haven't been uploaded yet.
+
+For example, a device might have captured 100 images, but only 20 have been uploaded. The backend should know about all 100 images and their individual states.
+
+The backend database is therefore an important part of the system, not simply a cache of S3 information.
+
+## 3. Authentication and security
+
+Both the mobile app and web dashboard must be password protected before they can access any data.
+
+For the initial implementation, use a single shared password configured through an environment variable.
+
+### Configuration
+
+Backend `.env`:
+
+```dotenv
+APP_PASSWORD=ChangeMe-Immediately-2026!
+JWT_SIGNING_KEY=replace-with-a-long-random-secret
+
+AWS_REGION=eu-west-2
+S3_BUCKET=your-demo-bucket
+S3_PREFIX=device-sync/
+
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+
+DATABASE_PATH=./data/sync.db
+
+ACCESS_TOKEN_LIFETIME_MINUTES=15
+WEB_SESSION_LIFETIME_HOURS=12
+PRESIGNED_URL_LIFETIME_HOURS=24
+```
+
+The initial development password is:
+
+`ChangeMe-Immediately-2026!`
+
+This is a development placeholder and must be changed before exposing the service to a network or the internet.
+
+### Authentication flow
+
+The shared password must be entered in both the mobile app and the web dashboard before either can access anything. After that, the two clients hold different credentials, because their needs differ: the dashboard is used interactively, while the mobile app must keep working in the background long after the user typed the password.
+
+#### Web dashboard (cookie session)
+
+1. User opens the dashboard and is shown a login screen.
+2. Dashboard sends the password to `POST /api/auth/login`.
+3. Backend validates the password and sets a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`), valid for `WEB_SESSION_LIFETIME_HOURS`.
+4. The dashboard is served by the backend from the same origin, so the cookie is sent automatically. No token is stored in JavaScript or local storage.
+5. `POST /api/auth/logout` clears the session. When the session expires, the password must be entered again.
+
+#### Mobile app (device token + short-lived access token)
+
+1. User opens the app and is shown a login screen.
+2. App sends the password plus its device details to `POST /api/auth/device-login`:
+
+   ```json
+   {
+     "password": "...",
+     "deviceId": "client-generated-uuid",
+     "deviceName": "Samsung Galaxy A52",
+     "platform": "android",
+     "appVersion": "1.0.0"
+   }
+   ```
+
+3. Backend validates the password, registers or updates the device, and returns:
+   - a **device token**: long-lived, random, scoped to this one device, and revocable. The backend stores only a hash of it.
+   - a **short-lived access JWT** (`ACCESS_TOKEN_LIFETIME_MINUTES`).
+4. App stores the device token in `expo-secure-store` (Keychain / Android Keystore), where native background code can also read it.
+5. App sends the access JWT with API requests. When it expires, the app (or native background code) exchanges the device token for a new one via `POST /api/auth/refresh`, with no password prompt.
+6. Signing out calls `POST /api/auth/device-logout`, which revokes the device token and wipes local credentials.
+
+The password itself is never stored on the device. It is only used to obtain the device token.
+
+#### Revocation
+
+- The dashboard can revoke an individual device (`POST /api/devices/{deviceId}/revoke`). Its next refresh fails and the app returns to the login screen.
+- Changing `APP_PASSWORD` affects new logins only. To force every device to log in again, revoke all device tokens (dashboard action, or `TOKEN_GENERATION` setting incremented on restart).
+
+#### Background uploads and credentials
+
+- When an upload starts, the app requests presigned URLs for **all parts at once**, valid for `PRESIGNED_URL_LIFETIME_HOURS` (up to 7 days is possible with IAM user credentials). Native background transfers can therefore upload every part without calling the backend, even if iOS defers them for hours.
+- Completion (`CompleteMultipartUpload` via the backend) happens the next time the app or native code gets execution time. If needed it refreshes its access token using the device token.
+- If presigned URLs do expire before use, fresh ones are requested as normal (section 14).
+
+### Security requirements
+
+- Never embed the password in the React Native or React application.
+- Never expose AWS credentials to either client.
+- Keep secrets out of source control.
+- Use HTTPS outside local development.
+- Add basic login rate limiting.
+- Use short-lived access tokens; long-lived credentials are limited to per-device, hashed, revocable device tokens.
+- Protect all API endpoints except health checks, login and token refresh.
+- Use least-privilege IAM permissions for S3.
+- Treat presigned URLs as temporary bearer credentials.
+- Avoid logging presigned URLs or passwords.
+
+For the initial demo, a single shared password is sufficient. Multi-user authentication and permissions are outside the initial scope.
+
+## 4. Mobile application
+
+### Technology
+
+- React Native.
+- Expo.
+- TypeScript.
+- Expo development build / prebuild.
+- `expo-sqlite`.
+- `expo-secure-store`.
+- `expo-file-system`.
+- Native Swift and Kotlin background transfer implementations.
+
+The application should use Expo for the majority of the UI and application logic.
+
+However, reliable background uploads require native platform integration. Expo Go will not be sufficient.
+
+Use Expo development builds and implement native modules where necessary.
+
+### Main screens
+
+#### Login
+
+- Password input.
+- Login button.
+- Error feedback.
+
+No device or file information should be accessible before authentication.
+
+#### Main synchronisation screen
+
+Display:
+
+- Device name.
+- Platform.
+- Last successful synchronisation.
+- Current connectivity.
+- Auto / Manual mode.
+- Connectivity preference.
+- Summary of files by status.
+- List of files and their upload progress.
+
+Example:
+
+```text
+---------------------------------------
+             DEVICE SYNC
+---------------------------------------
+
+Device: Samsung Galaxy
+Status: Connected
+
+Sync mode:
+[ AUTO ] [ MANUAL ]
+
+Connectivity:
+[ Wi-Fi only          v ]
+
+---------------------------------------
+
+Files
+
+  Synced                 12
+  Uploading                2
+  Waiting                 15
+  Failed                   1
+
+---------------------------------------
+
+holiday-01.jpg
+1.2 MB
+[✓ Synced]
+
+holiday-02.jpg
+2.4 MB
+[✓ Synced]
+
+video-01.mp4
+200 MB
+[Uploading: 65%]
+[============------]
+
+video-02.mp4
+50 MB
+[Waiting to upload]
+
+photo-03.jpg
+3.2 MB
+[Waiting to upload]
+[Upload]
+
+---------------------------------------
+```
+
+The actual interface can be simple. The important thing is to make the synchronisation states obvious.
+
+#### Settings / diagnostics
+
+- Device name.
+- Application version.
+- Platform.
+- Current connectivity.
+- Sync mode.
+- Connectivity policy.
+- Last successful manifest report.
+- Background transfer status.
+- Sign out.
+
+## 5. Synchronisation modes
+
+The app should provide two explicit modes.
+
+### Auto mode
+
+Automatically upload eligible files when they are discovered.
+
+- Files are added to the local queue.
+- Inventory is reported to the backend.
+- Uploads start automatically.
+- Background uploads are scheduled.
+- Failed transfers are retried.
+- Connectivity policy is respected.
+
+### Manual mode
+
+Files are added to the queue but aren't uploaded automatically.
+
+- Files are added to the local queue.
+- Inventory is reported to the backend.
+- Each file displays an Upload button.
+- An optional Upload All button is provided.
+- Transfers only start following explicit user action.
+
+Switching from Auto to Manual should stop scheduling new uploads.
+
+An upload already running may be allowed to finish its current request before pausing. The app should show the actual transfer state rather than pretending it has stopped immediately.
+
+The selected mode should be persisted in local SQLite and reported to the backend for visibility.
+
+The device is responsible for enforcing the setting.
+
+## 6. Connectivity preferences
+
+Add a separate connectivity setting.
+
+The user should be able to choose:
+
+1. **Wi-Fi only**
+2. **Wi-Fi and mobile data**
+
+This setting applies independently of Auto / Manual.
+
+| Mode | Connectivity | Behaviour |
+| --- | --- | --- |
+| Auto | Wi-Fi only | Automatically upload when connected to Wi-Fi |
+| Auto | Wi-Fi and mobile data | Automatically upload on either network |
+| Manual | Wi-Fi only | Only manually requested uploads on Wi-Fi |
+| Manual | Wi-Fi and mobile data | Only manually requested uploads on either network |
+
+The connectivity policy should be stored in mobile SQLite and reported to the backend.
+
+The device must check network conditions before starting transfers.
+
+If connectivity changes from Wi-Fi to mobile data while Wi-Fi-only is selected, the app should safely pause or defer subsequent transfers.
+
+Display useful states such as:
+
+- Waiting for Wi-Fi.
+- Waiting for network.
+- Upload paused.
+- Uploading.
+- Retry scheduled.
+
+### Android
+
+Use WorkManager network constraints where possible.
+
+For example, Wi-Fi-only work should require an unmetered network where appropriate.
+
+### iOS
+
+Use background URLSession configuration, including cellular access and discretionary scheduling settings as appropriate.
+
+iOS ultimately controls background scheduling, so transfers may be deferred even when connectivity is available.
+
+The app should accurately represent this behaviour.
+
+## 7. Local file inventory and SQLite
+
+The mobile app must maintain its own SQLite database.
+
+The database stores metadata and synchronisation state. Actual file contents remain in the app's filesystem.
+
+Use an app-managed directory for the initial implementation.
+
+Example:
+
+```text
+app-data/
+  test-files/
+    image-small-01.jpg
+    image-large-01.jpg
+    clip-short-01.mp4
+    clip-large-01.mp4
+
+  database/
+    sync.db
+```
+
+Do not scan the entire device filesystem in the first version.
+
+Only manage files generated by the app or imported into its managed directory.
+
+### Suggested SQLite tables
+
+#### LocalFile
+
+| Field | Description |
+| --- | --- |
+| Id | Stable UUID |
+| RelativePath | Path within managed directory |
+| Filename | Original filename |
+| SizeBytes | File size |
+| MimeType | MIME type |
+| ModifiedAt | Last modification |
+| ChecksumSha256 | Optional content hash |
+| IsPresentLocally | Whether file physically exists |
+| LocalStatus | Current sync state |
+| UploadedBytes | Last known uploaded bytes |
+| UploadJobId | Associated backend job |
+| UpdatedAt | Last update |
+
+#### Settings
+
+| Field | Description |
+| --- | --- |
+| SyncMode | Auto / Manual |
+| ConnectivityPolicy | Wi-Fi only / Wi-Fi and mobile data |
+| DeviceId | Stable device ID |
+| LastManifestSync | Last successful inventory report |
+
+#### TransferTask
+
+| Field | Description |
+| --- | --- |
+| Id | Transfer ID |
+| LocalFileId | Associated file |
+| Direction | Upload / Download |
+| JobId | Backend job ID |
+| State | Queued / Running / Paused / Failed |
+| RetryCount | Number of retries |
+| NativeTaskId | Native OS task identifier |
+| LastError | Last transfer error |
+
+The local queue must survive application restarts and device reboots.
+
+A database record alone must never be treated as proof that the physical file still exists. Reconcile the inventory against the filesystem.
+
+## 8. Device inventory reporting
+
+This is an important part of the architecture.
+
+The app should periodically report its local file inventory to the backend.
+
+This allows the backend to maintain a central view of files that exist on each device, including files that have never been uploaded.
+
+### Manifest reporting
+
+The app sends a manifest after:
+
+- Initial login.
+- Device registration.
+- File discovery.
+- File generation/import.
+- Upload state changes.
+- File deletion.
+- Periodically while the app is active or background execution permits.
+
+Example:
+
+```json
+{
+  "deviceId": "device-123",
+  "syncMode": "auto",
+  "connectivityPolicy": "wifi-only",
+  "files": [
+    {
+      "id": "file-001",
+      "filename": "holiday.jpg",
+      "relativePath": "photos/holiday.jpg",
+      "sizeBytes": 1200000,
+      "mimeType": "image/jpeg",
+      "status": "completed",
+      "isPresentLocally": true
+    },
+    {
+      "id": "file-002",
+      "filename": "video.mp4",
+      "relativePath": "videos/video.mp4",
+      "sizeBytes": 209715200,
+      "mimeType": "video/mp4",
+      "status": "queued",
+      "isPresentLocally": true
+    }
+  ]
+}
+```
+
+The backend should upsert these records into its SQLite database.
+
+### Important considerations
+
+- Manifest requests must be idempotent.
+- Use stable device-scoped file IDs.
+- Support batching for large inventories.
+- Include a scan ID or generation number.
+- Only mark files as absent after a complete inventory scan.
+- Do not interpret an incomplete manifest as deletion.
+- Track the last successful manifest report.
+- Show stale device inventories in the dashboard.
+
+Suggested API:
+
+```http
+PUT /api/devices/{deviceId}/manifest
+```
+
+The backend should distinguish between:
+
+- Device-reported state.
+- Backend-verified cloud state.
+
+For example, a device might report that a file has completed uploading, but the backend should only consider it synced after verifying that the corresponding S3 object exists and matches the expected size/checksum where available.
+
+## 9. Backend API
+
+### Technology
+
+- .NET 10 (LTS).
+- ASP.NET Core Web API.
+- C#.
+- AWS SDK for .NET (`AWSSDK.S3`).
+- Entity Framework Core.
+- SQLite.
+- JWT authentication.
+- Swagger/OpenAPI for development.
+
+### Suggested API endpoints
+
+**Authentication**
+
+```http
+POST /api/auth/login            # dashboard: password -> session cookie
+
+POST /api/auth/logout           # dashboard
+
+POST /api/auth/device-login     # mobile: password + device details -> device token + access JWT (also registers the device)
+
+POST /api/auth/refresh          # mobile: device token -> new access JWT
+
+POST /api/auth/device-logout    # mobile: revoke own device token
+```
+
+**Devices**
+
+```http
+GET  /api/devices
+
+GET  /api/devices/{deviceId}
+
+POST /api/devices/{deviceId}/heartbeat
+
+PUT  /api/devices/{deviceId}/manifest
+
+GET  /api/devices/{deviceId}/files
+
+GET  /api/devices/{deviceId}/sync-state
+
+POST /api/devices/{deviceId}/revoke
+```
+
+**Upload jobs**
+
+```http
+POST /api/uploads
+
+GET  /api/uploads
+
+GET  /api/uploads/{jobId}
+
+POST /api/uploads/{jobId}/start
+
+POST /api/uploads/{jobId}/parts/urls
+
+POST /api/uploads/{jobId}/parts/{partNo}/ack
+
+POST /api/uploads/{jobId}/reconcile
+
+POST /api/uploads/{jobId}/complete
+
+POST /api/uploads/{jobId}/abort
+
+POST /api/uploads/{jobId}/status
+```
+
+**Dashboard**
+
+```http
+GET /api/dashboard/summary
+
+GET /api/dashboard/devices
+
+GET /api/dashboard/devices/{deviceId}/files
+
+GET /api/dashboard/buckets/{bucket}/objects
+
+GET /api/dashboard/buckets/{bucket}/uploads
+```
+
+**Deletion and device commands** (see section 17.6)
+
+```http
+POST   /api/devices/{deviceId}/files/{fileId}/deleted-locally
+
+DELETE /api/devices/{deviceId}/files/{fileId}/cloud
+
+POST   /api/devices/{deviceId}/files/{fileId}/delete-local
+
+GET    /api/devices/{deviceId}/commands
+
+POST   /api/devices/{deviceId}/commands/{commandId}/ack
+```
+
+All endpoints except health checks and login require authentication.
+
+## 10. Backend SQLite database
+
+The backend should maintain a persistent database containing the central device inventory and synchronisation state.
+
+Use SQLite initially. It is sufficient for this demo and easy to deploy.
+
+### Device
+
+```text
+Id                  string
+Name                string
+Platform            android | ios
+AppVersion          string
+SyncMode            auto | manual
+ConnectivityPolicy  wifi-only | wifi-and-cellular
+LastSeenAt          datetime
+LastManifestAt      datetime
+CreatedAt           datetime
+
+DeviceTokenHash     string
+TokenIssuedAt       datetime
+RevokedAt           datetime nullable
+```
+
+### DeviceFile
+
+```text
+Id                   string
+DeviceId             string
+RelativePath         string
+Filename             string
+SizeBytes            long
+MimeType             string
+ModifiedAt           datetime
+ChecksumSha256       string nullable
+
+IsPresentOnDevice    bool
+DeviceStatus         string
+
+LastReportedAt       datetime
+LastError            string nullable
+
+CloudObjectKey       string nullable
+CloudObjectVersionId string nullable
+```
+
+`IsPresentOnDevice` is the last state reported by the device, not a live assertion.
+
+### UploadJob
+
+```text
+Id                  string
+DeviceId            string
+DeviceFileId        string
+
+Bucket              string
+ObjectKey           string
+
+SizeBytes           long
+ChecksumSha256      string nullable
+
+Status              string
+S3UploadId          string nullable
+
+PartSizeBytes       int nullable
+UploadedBytes       long
+
+CreatedAt           datetime
+UpdatedAt           datetime
+CompletedAt         datetime nullable
+
+LastProgressAt      datetime
+LastError           string nullable
+```
+
+### CloudObject
+
+This table is particularly useful for the future two-way sync implementation.
+
+```text
+Id                  string
+Bucket              string
+ObjectKey           string
+VersionId           string nullable
+
+SizeBytes           long
+MimeType            string
+ChecksumSha256      string nullable
+
+LastModifiedAt      datetime
+LastSeenAt          datetime
+
+IsPresentInCloud    bool
+```
+
+The backend should persist aggregate upload progress and job state, but S3 remains authoritative for accepted multipart parts.
+
+Do not maintain a separate authoritative database of every uploaded part.
+
+## 11. S3 multipart uploads
+
+Use S3 multipart uploads for large files.
+
+The backend manages the multipart lifecycle, while the mobile application uploads file parts directly to S3.
+
+The API should never proxy large file bodies.
+
+### Multipart upload flow
+
+1. Device discovers a file.
+2. Device creates a local SQLite record.
+3. Device reports the file to the backend.
+4. Backend stores the file metadata in SQLite.
+5. If Auto mode is enabled, or the user manually requests upload, the device requests an upload job.
+6. Backend calls `CreateMultipartUpload`.
+7. Backend stores the S3 upload ID.
+8. Backend returns the upload ID and part size.
+9. Device requests presigned URLs for individual parts.
+10. Device uploads parts directly to S3.
+11. S3 returns an ETag for each successfully uploaded part.
+12. Device reports successful part completion to the backend.
+13. Backend can reconcile against S3 using `ListParts`.
+14. Once all parts are uploaded, the device requests completion.
+15. Backend calls `CompleteMultipartUpload`.
+16. Backend verifies the completed object using `HeadObject`.
+17. Backend marks the upload job as completed.
+18. Device updates its local SQLite record.
+19. Device reports its updated manifest.
+
+### Multipart part sizes
+
+Use a configurable part size.
+
+For example:
+
+```ts
+const PART_SIZE = 8 * 1024 * 1024;
+```
+
+This gives a manageable number of parts for large files.
+
+S3 requires non-final multipart parts to be at least 5 MiB, with additional limits on part count and maximum part size.
+
+The final part may be smaller.
+
+### Example API request
+
+Register an upload:
+
+```http
+POST /api/uploads
+
+{
+  "deviceId": "device-123",
+  "fileId": "file-002",
+  "filename": "video.mp4",
+  "sizeBytes": 209715200,
+  "mimeType": "video/mp4"
+}
+```
+
+The client never chooses the object key. The backend derives it as `{S3_PREFIX}{deviceId}/{fileId}/{filename}`, which keeps keys unique per file and confined to the configured prefix.
+
+The request is idempotent per `(deviceId, fileId)`: if a non-terminal job already exists for that file, the existing job is returned instead of creating a new one.
+
+Response:
+
+```json
+{
+  "jobId": "job-123",
+  "status": "queued"
+}
+```
+
+Start multipart upload:
+
+```http
+POST /api/uploads/job-123/start
+```
+
+Response:
+
+```json
+{
+  "uploadId": "s3-upload-id",
+  "partSizeBytes": 8388608,
+  "partCount": 25
+}
+```
+
+Request presigned URLs:
+
+```http
+POST /api/uploads/job-123/parts/urls
+
+{
+  "partNumbers": [1, 2, 3, 4]
+}
+```
+
+Response:
+
+```json
+{
+  "parts": [
+    {
+      "partNumber": 1,
+      "url": "https://presigned-s3-url...",
+      "expiresAt": "2026-11-28T12:00:00Z"
+    }
+  ]
+}
+```
+
+The backend should validate the expected bucket, key, upload ID and part numbers before issuing URLs.
+
+Presigned URLs should have a limited lifetime. The app can request fresh URLs when required.
+
+## 12. Upload progress and reconciliation
+
+S3 provides APIs that make it possible to retrieve multipart upload state without maintaining a separate part ledger.
+
+### ListMultipartUploads
+
+Returns incomplete multipart uploads.
+
+Useful information includes:
+
+- Object key.
+- Upload ID.
+- Initiation timestamp.
+
+### ListParts
+
+Returns uploaded parts for a specific multipart upload.
+
+For example:
+
+```json
+{
+  "Parts": [
+    {
+      "PartNumber": 1,
+      "Size": 5242880,
+      "ETag": "..."
+    },
+    {
+      "PartNumber": 2,
+      "Size": 5242880,
+      "ETag": "..."
+    },
+    {
+      "PartNumber": 3,
+      "Size": 2097152,
+      "ETag": "..."
+    }
+  ]
+}
+```
+
+Calculate durable uploaded bytes:
+
+```ts
+const uploadedBytes = parts.reduce(
+  (total, part) => total + part.Size,
+  0
+);
+```
+
+Calculate progress:
+
+```ts
+const progress = uploadedBytes / fileSize;
+```
+
+The expected file size must be stored when the upload job is created because S3 does not expose the intended total size of an incomplete multipart upload.
+
+### Progress accuracy
+
+There are two different types of progress:
+
+**Durable progress**
+
+Based on parts successfully accepted by S3.
+
+This is authoritative and can be reconstructed using `ListParts`.
+
+**In-flight progress**
+
+Based on bytes currently being transmitted by the native upload task.
+
+This is an estimate and can be displayed as an occasional update.
+
+For example:
+
+```text
+Uploaded: 80 MB / 200 MB
+Progress: 40%
+Last checked: 11:42:30
+```
+
+The backend can cache aggregate progress in SQLite for dashboard responsiveness, but should refresh it from S3 periodically.
+
+There is no need to continuously poll S3 every second.
+
+For the demo, a refresh interval of approximately 5–10 seconds is sufficient for visible active uploads.
+
+## 13. Background uploads
+
+Background uploads are one of the most important requirements.
+
+The app must be able to upload files while backgrounded and recover after being terminated or restarted.
+
+A JavaScript timer or ordinary React Native background task is not sufficient for reliable long-running uploads.
+
+Use native background transfer facilities.
+
+### iOS
+
+Use:
+
+`URLSessionConfiguration.background`
+
+Implementation:
+
+- Create a named background URLSession.
+- Upload each multipart part using a file-backed `URLSessionUploadTask`.
+- Write individual parts to temporary files before scheduling uploads.
+- Persist native task IDs.
+- Associate each task with the file ID, upload ID and part number.
+- Handle background completion callbacks.
+- Reattach to outstanding tasks when the app launches.
+- Update SQLite when tasks complete.
+- Continue scheduling remaining parts when the app is given execution time.
+
+iOS controls when background transfers execute.
+
+Transfers may be deferred because of:
+
+- Low Power Mode.
+- Connectivity restrictions.
+- System scheduling.
+- Background execution limitations.
+
+Do not promise uninterrupted execution.
+
+### Android
+
+Use:
+
+- WorkManager.
+- Foreground workers/services where appropriate.
+- Network constraints.
+- Persistent notifications for long-running user-visible transfers.
+
+Implementation:
+
+- Persist WorkManager identifiers.
+- Associate workers with local file IDs and multipart upload IDs.
+- Use network constraints for Wi-Fi-only operation.
+- Implement retry/backoff.
+- Recover interrupted work.
+- Query S3 to determine which parts have already completed.
+
+WorkManager may stop and restart workers. Every operation must therefore be idempotent and recoverable.
+
+### Shared native interface
+
+Keep the native transfer implementation behind a small TypeScript interface.
+
+For example:
+
+```ts
+interface BackgroundMultipartUploader {
+
+  enqueuePart(input: {
+    jobId: string;
+    uploadId: string;
+    partNumber: number;
+    presignedUrl: string;
+    bodyFileUri: string;
+  }): Promise<{ taskId: string }>;
+
+  pauseJob(jobId: string): Promise<void>;
+
+  resumeJob(jobId: string): Promise<void>;
+
+  cancelJob(jobId: string): Promise<void>;
+
+  getTasks(): Promise<Array<{
+    taskId: string;
+    jobId: string;
+    state: string;
+    bytesSent?: number;
+    expectedBytes?: number;
+  }>>;
+}
+```
+
+The exact interface can change during implementation.
+
+The important thing is to keep the UI and queue orchestration in TypeScript while native code handles durable transfers.
+
+## 14. Retry and recovery
+
+The system must be designed around interruptions.
+
+Potential problems include:
+
+- Network disconnects.
+- Application termination.
+- Device reboot.
+- Presigned URL expiration.
+- API restart.
+- S3 request failure.
+- Native worker termination.
+
+Recovery should work as follows:
+
+1. App launches.
+2. Read local SQLite queue.
+3. Reattach to native background tasks where possible.
+4. Query backend for current upload jobs.
+5. Query S3 `ListParts` for active multipart uploads.
+6. Reconcile locally known parts with S3.
+7. Resume missing parts.
+8. Request new presigned URLs when required.
+9. Complete uploads when all parts are available.
+
+A retry for an existing part should use the same part number. S3 replaces the previous contents for that part number.
+
+Store ETags returned from successful uploads, but reconcile with S3 before completion.
+
+Do not mark an upload completed until `CompleteMultipartUpload` succeeds and the resulting object is verified.
+
+### Idempotency
+
+- Deduplicate upload jobs on `(deviceId, fileId)`; repeated create requests return the existing active job.
+- Repeated start requests must not create duplicate multipart uploads.
+- Persist upload IDs before returning them to the client.
+- Check `HeadObject` if completion responses are lost.
+- Abort multipart uploads when explicitly cancelled.
+- Configure S3 lifecycle cleanup for abandoned multipart uploads.
+
+## 15. React web dashboard
+
+Build a simple React + TypeScript application.
+
+The dashboard should provide an overview of all registered devices and their file inventories.
+
+### Devices page
+
+Example:
+
+```text
+-------------------------------------------------
+DEVICE SYNC DASHBOARD
+-------------------------------------------------
+
+Devices
+
+Samsung Galaxy A52
+Android
+Last seen: 2 minutes ago
+Mode: Auto
+Connectivity: Wi-Fi only
+
+Files:
+  Synced:       12
+  Uploading:     2
+  Waiting:      15
+  Failed:        1
+
+-----------------------------------------------
+
+iPhone
+iOS
+Last seen: 5 minutes ago
+Mode: Manual
+Connectivity: Wi-Fi and mobile data
+
+Files:
+  Synced:       25
+  Uploading:     0
+  Waiting:       8
+  Failed:        0
+
+-------------------------------------------------
+```
+
+Clicking a device opens its file inventory.
+
+### Device files page
+
+Display:
+
+- Filename.
+- File size.
+- Device presence.
+- Cloud presence.
+- Synchronisation status.
+- Upload progress.
+- Last update.
+- Last error if applicable.
+
+Example:
+
+```text
+-------------------------------------------------
+DEVICE: Samsung Galaxy A52
+-------------------------------------------------
+
+File                 Size       Status
+
+holiday.jpg          1.2 MB     ✓ Synced
+
+video-01.mp4         200 MB     ↑ Uploading 65%
+
+video-02.mp4          50 MB     Waiting
+
+photo-03.jpg          3.2 MB    ✓ Synced
+
+photo-04.jpg          4.1 MB    Waiting
+
+-------------------------------------------------
+```
+
+For the initial one-way implementation:
+
+- Device-only files appear as Waiting.
+- Files with active multipart uploads appear as Uploading.
+- Files verified in S3 appear as Synced.
+- Failed transfers appear as Failed.
+
+The dashboard should show the last reported inventory timestamp.
+
+If a device has been offline, make it clear that its inventory may be stale.
+
+### Dashboard polling
+
+Use simple polling initially.
+
+For example:
+
+- Refresh devices every 10 seconds.
+- Refresh active upload progress every 5–10 seconds.
+- Avoid repeatedly refreshing completed files unnecessarily.
+
+WebSockets or SSE can be introduced later if needed.
+
+## 16. S3 bucket browser (optional initial feature)
+
+The backend can also expose a basic view of S3 contents.
+
+Useful AWS APIs:
+
+| API | Purpose |
+| --- | --- |
+| `ListBuckets` | List buckets |
+| `ListObjectsV2` | List completed objects |
+| `ListMultipartUploads` | List incomplete uploads |
+| `ListParts` | List uploaded parts |
+| `HeadObject` | Verify completed objects |
+
+This would allow a basic browser-like view:
+
+```text
+my-bucket/
+
+  device-sync/
+
+    device-123/
+
+      holiday.jpg
+      video-01.mp4
+      video-02.mp4
+```
+
+Incomplete multipart uploads are not normal objects and won't appear in `ListObjectsV2`.
+
+The backend must merge object listings and multipart upload listings if it wants to show both.
+
+For the initial version, the primary dashboard should be device-centric. A full S3 file browser is optional.
+
+## 17. File deletion
+
+Users must be able to delete files, on the device and/or in the cloud, from both the mobile app and the web dashboard.
+
+Deletion is always an **explicit user action on specific files**. It is never inferred from a file missing in a manifest, and deleting a file in one place never automatically deletes it in the other unless the user chose that.
+
+### 17.1 Deletion actions
+
+| Action | Effect | Mobile app | Web dashboard |
+| --- | --- | --- | --- |
+| Delete from device | Removes the local file. Cloud copy is untouched. | Yes (immediate) | Yes (queued as a device command, see 17.4) |
+| Delete from cloud | Removes the S3 object. Local copy is untouched. | Yes | Yes |
+| Delete everywhere | Both of the above. | Yes | Yes |
+
+- Only offer actions that apply (e.g. "Delete from cloud" only when the file is verified in S3).
+- Always show a confirmation dialog stating exactly what will be deleted and where. Cloud deletion should be clearly marked as permanent (unless bucket versioning is enabled, see 17.7).
+- Multi-select / bulk deletion is a nice-to-have, not required initially.
+
+### 17.2 Deleting from the device (mobile app)
+
+1. If the file has an active or queued upload: cancel native transfer tasks, abort the job via `POST /api/uploads/{jobId}/abort` (backend calls `AbortMultipartUpload`), and remove temporary part files.
+2. Delete the file from the managed directory.
+3. Mark the `LocalFile` row as a tombstone (`DeletedAt` set, `IsPresentLocally = false`) rather than removing the row immediately.
+4. Report the deletion to the backend as an explicit event (`POST /api/devices/{deviceId}/files/{fileId}/deleted-locally`).
+5. Backend sets `IsPresentOnDevice = false` and `DeletedOnDeviceAt` on the `DeviceFile`.
+
+If the device is offline, the local deletion happens immediately and the deletion event is queued and sent later. The event must be idempotent.
+
+### 17.3 Deleting from the cloud
+
+Cloud deletes are always executed by the backend. Clients never receive delete-capable credentials or presigned `DELETE` URLs.
+
+Backend steps for `DELETE /api/devices/{deviceId}/files/{fileId}/cloud`:
+
+1. If an upload job is active for the file, abort the multipart upload and mark the job `cancelled`.
+2. Call `DeleteObject` on the file's object key.
+3. Verify with `HeadObject` (expect 404).
+4. Update state: `CloudObject.IsPresentInCloud = false`, `DeviceFile.CloudDeletedAt` set, `CloudObjectKey` cleared.
+5. The device learns about the cloud deletion via `sync-state` / the manifest response and updates its local status.
+
+**A cloud deletion must not trigger re-upload.** If the device still holds the file, Auto mode would otherwise upload it again immediately. After a cloud deletion the local file is marked `ExcludeFromAutoUpload = true` and shown as "Device only (removed from cloud)". A manual Upload action clears the flag.
+
+### 17.4 Dashboard-initiated device deletion
+
+The backend cannot delete files on a device directly. When the dashboard user chooses "Delete from device":
+
+1. Backend creates a pending `DeviceCommand` (`type = delete-local`).
+2. The device fetches pending commands on app launch, heartbeat and manifest reporting (`GET /api/devices/{deviceId}/commands`).
+3. The device executes the deletion as in 17.2 and acknowledges the command (`POST /api/devices/{deviceId}/commands/{commandId}/ack`), including success or an error.
+4. The dashboard shows "Deletion pending on device" until the command is acknowledged.
+
+Commands must be idempotent (deleting an already-deleted file succeeds). This remains consistent with the principle that the device is authoritative for its local files: the device carries out an explicit user instruction, the backend does not delete on its behalf.
+
+### 17.5 Data model additions
+
+**Mobile `LocalFile`**
+
+| Field | Description |
+| --- | --- |
+| DeletedAt | Tombstone timestamp, nullable |
+| ExcludeFromAutoUpload | Set after a cloud deletion so Auto mode does not re-upload |
+
+**Backend `DeviceFile`**
+
+```text
+DeletedOnDeviceAt    datetime nullable
+CloudDeletedAt       datetime nullable
+```
+
+**Backend `DeviceCommand`**
+
+```text
+Id                  string
+DeviceId            string
+DeviceFileId        string
+Type                delete-local
+Status              pending | completed | failed
+CreatedAt           datetime
+CompletedAt         datetime nullable
+LastError           string nullable
+```
+
+Retain tombstones for a period (e.g. 30 days) so a late or replayed manifest does not resurrect a deleted file.
+
+### 17.6 API endpoints
+
+```http
+POST   /api/devices/{deviceId}/files/{fileId}/deleted-locally   # device reports a local deletion
+
+DELETE /api/devices/{deviceId}/files/{fileId}/cloud             # delete S3 object (app or dashboard)
+
+POST   /api/devices/{deviceId}/files/{fileId}/delete-local      # dashboard requests device deletion
+
+GET    /api/devices/{deviceId}/commands                         # device polls pending commands
+
+POST   /api/devices/{deviceId}/commands/{commandId}/ack         # device acknowledges a command
+```
+
+### 17.7 S3 considerations
+
+- The backend IAM policy needs `s3:DeleteObject` on the configured prefix only.
+- If bucket versioning is enabled, `DeleteObject` only adds a delete marker; earlier versions remain and continue to incur storage costs. For the demo, either leave versioning disabled or add a lifecycle rule that expires non-current versions.
+- Object keys must be unique per file (e.g. include the file ID) so deleting one file can never remove another file that shares a filename.
+
+### 17.8 Relationship to two-way sync
+
+This section covers explicit, user-initiated deletion only. Automatic deletion propagation (deleting on one side because the file disappeared on the other) remains out of scope (see 20.9). The tombstones and device commands introduced here are the foundation for that later work.
+
+## 18. Test data generation
+
+The app should include a development-only option to generate test files.
+
+The goal is to exercise different file sizes and upload scenarios.
+
+Suggested test set:
+
+| File | Approximate size | Purpose |
+| --- | --- | --- |
+| `image-small-01.jpg` | 0.5–2 MB | Small upload |
+| `image-large-01.jpg` | 8–15 MB | Larger image |
+| `clip-short-01.mp4` | 10–30 MB | Short video |
+| `clip-medium-01.mp4` | 50–80 MB | Multipart upload |
+| `clip-large-01.mp4` | ~200 MB | Background upload stress test |
+| `binary-large-01.bin` | 20–50 MB | Arbitrary binary data |
+
+### FFmpeg
+
+Use FFmpeg on a development machine to generate synthetic video files.
+
+Example:
+
+```bash
+ffmpeg \
+  -f lavfi -i testsrc2=size=1280x720:rate=30 \
+  -f lavfi -i sine=frequency=1000:sample_rate=44100 \
+  -t 120 \
+  -c:v libx264 \
+  -preset veryfast \
+  -b:v 12M \
+  -c:a aac \
+  -b:a 128k \
+  -movflags +faststart \
+  clip-large-01.mp4
+```
+
+The resulting size depends on duration and bitrate.
+
+Verify the generated files using:
+
+```bash
+ls -lh
+ffprobe clip-large-01.mp4
+```
+
+Other possibilities:
+
+- Generate JPEGs using an image library.
+- Bundle a few licensed sample images.
+- Generate deterministic binary files using a simple script.
+
+There is no requirement to bundle FFmpeg inside the mobile app.
+
+Generating test assets externally is simpler.
+
+## 19. Implementation plan
+
+Build the application in stages.
+
+### Phase 1 — Backend foundation
+
+- Create ASP.NET Core API.
+- Configure SQLite and EF Core.
+- Implement password authentication.
+- Implement JWT handling.
+- Implement device registration.
+- Implement device manifest reporting.
+- Implement device inventory persistence.
+- Implement upload job registration.
+- Integrate AWS SDK.
+- Implement multipart upload creation.
+- Implement presigned part URL generation.
+- Implement ListParts reconciliation.
+- Implement completion and abort.
+- Create basic React dashboard with login and device listing.
+- Set up backend test project (xUnit, `WebApplicationFactory`, fake S3) and dashboard tests (Vitest); add tests for auth, manifests and upload job idempotency.
+
+**Acceptance criteria:**
+
+- Backend starts successfully.
+- `dotnet test` and dashboard tests pass without AWS credentials.
+- Authentication works.
+- Devices can register.
+- Device inventories can be submitted.
+- Files waiting for upload appear in the dashboard.
+- Upload jobs can be created.
+
+### Phase 2 — Mobile app foundation
+
+- Create Expo application.
+- Implement login.
+- Register device.
+- Implement local SQLite.
+- Implement local file inventory.
+- Implement Auto / Manual controls.
+- Implement Wi-Fi-only / Wi-Fi-and-mobile-data setting.
+- Implement manifest reporting.
+- Implement file listing UI.
+- Implement test-file generation/import.
+- Set up Jest (`jest-expo`) with unit tests for settings, local inventory and API token refresh.
+
+**Acceptance criteria:**
+
+- App authenticates.
+- App registers a device.
+- App generates test files.
+- Files appear in local SQLite.
+- Backend receives file inventory.
+- Dashboard shows device files, including files not yet uploaded.
+- Auto and Manual settings are persisted and reported.
+
+### Phase 3 — Foreground multipart uploads
+
+- Implement multipart upload orchestration.
+- Request upload jobs from backend.
+- Generate presigned URLs.
+- Upload file parts directly to S3.
+- Report successful part uploads.
+- Reconcile using ListParts.
+- Implement retry logic.
+- Implement completion.
+- Update local SQLite.
+- Update backend SQLite.
+- Display progress in the mobile app and dashboard.
+- Implement file deletion from the mobile app (device, cloud, both), including aborting in-progress uploads.
+- Add unit tests for queue scheduling, recovery from `ListParts` and deletion rules; add the first Maestro happy-path flow.
+
+**Acceptance criteria:**
+
+- Upload a 200 MB test file.
+- Verify multipart upload in S3.
+- Interrupt network connectivity.
+- Resume missing parts.
+- Complete the upload.
+- Dashboard shows the completed file.
+- App shows Synced.
+- Deleting a file from the cloud removes the S3 object and does not trigger a re-upload.
+- Deleting a file from the device removes it locally and the dashboard reflects it.
+
+### Phase 4 — Background uploads
+
+- Implement native iOS background URLSession uploads.
+- Implement Android WorkManager / foreground worker uploads.
+- Persist native task mappings.
+- Handle background completion callbacks.
+- Recover tasks after application relaunch.
+- Implement network constraints.
+- Test Wi-Fi-only behaviour.
+- Test application termination and device restart.
+
+**Acceptance criteria:**
+
+- Auto mode schedules uploads.
+- Uploads continue when backgrounded where permitted by the OS.
+- Interrupted uploads recover.
+- Manual mode does not automatically start queued uploads.
+- Connectivity restrictions are respected.
+- Progress is reflected in the mobile app and dashboard.
+
+### Phase 5 — Dashboard and reconciliation polish
+
+- Add device detail page.
+- Add file filters.
+- Add upload progress.
+- Add failure and retry information.
+- Add last-reported timestamps.
+- Add stale device indicators.
+- Add S3 object verification.
+- Add incomplete multipart upload visibility.
+- Add lifecycle cleanup configuration.
+- Add dashboard deletion (cloud delete, and device delete via device commands).
+- Add Playwright E2E tests for dashboard login, device list and file views.
+
+**Acceptance criteria:**
+
+- Dashboard accurately represents device inventory.
+- Device-only files are visible.
+- Uploading files show progress.
+- Completed files are verified against S3.
+- Stale device inventories are clearly indicated.
+
+---
+
+## 20. Optional extension: two-way synchronisation
+
+**Future phase.**
+
+The initial application implements one-way synchronisation:
+
+**Device → Cloud**
+
+Once that is working reliably, the architecture can be extended to support two-way synchronisation:
+
+**Device ↔ Cloud**
+
+The intention would be to provide something similar to a synced folder.
+
+Files can exist in one of three primary states relative to an individual device:
+
+1. Device only.
+2. Cloud only.
+3. Synced (both).
+
+Additional states represent active transfers, failures and conflicts.
+
+### 20.1 File states and visual representation
+
+The app should use icons and colours to make synchronisation state immediately obvious.
+
+| State | Icon | Colour | Description |
+| --- | --- | --- | --- |
+| Device only | Smartphone + upload arrow | Blue | File exists locally but not in cloud |
+| Cloud only | Cloud + download arrow | Purple | File exists in cloud but not locally |
+| Synced | Check circle | Green | Matching file exists in both places |
+| Uploading | Upload arrow / spinner | Blue | Upload in progress |
+| Downloading | Download arrow / spinner | Purple | Download in progress |
+| Conflict | Alert triangle | Amber | Local and cloud versions differ |
+| Failed | Alert circle | Red | Transfer failed |
+
+Do not rely on colour alone. Always include an icon and/or descriptive status text.
+
+### 20.2 How the backend determines file state
+
+The backend maintains:
+
+- Cloud object inventory.
+- Device-reported file inventory.
+- Per-device synchronisation state.
+
+For each device, compare its local inventory with the cloud inventory.
+
+Example:
+
+| File | Device | Cloud | Result |
+| --- | --- | --- | --- |
+| `photo1.jpg` | Yes | Yes | Synced |
+| `photo2.jpg` | Yes | No | Device only |
+| `photo3.jpg` | No | Yes | Cloud only |
+| `photo4.jpg` | No | No | Not present |
+
+The backend can calculate this relationship and expose it to both the app and dashboard.
+
+However, **the backend should not force a device to upload or download anything.**
+
+Each device decides what it wants to synchronise based on:
+
+- Its own Auto / Manual setting.
+- Its connectivity policy.
+- Local storage availability.
+- User actions.
+- Current transfer state.
+
+The backend maintains the shared inventory and coordination information.
+
+The device remains authoritative about its own local file presence and transfer policy.
+
+### 20.3 Manual mode
+
+In Manual mode:
+
+- Device-only files show an Upload button.
+- Cloud-only files show a Download button.
+- Synced files show a completed status.
+- No transfers start automatically.
+
+The user explicitly chooses which files to upload or download.
+
+### 20.4 Auto mode
+
+In Auto mode:
+
+- Device-only files are automatically queued for upload.
+- Cloud-only files are automatically queued for download.
+- Both upload and download operations run in the background where permitted.
+- Both respect the connectivity policy.
+- Interrupted transfers are resumed.
+- The backend is updated as the device reports state changes.
+
+The same Auto / Manual and Wi-Fi-only / Wi-Fi-and-mobile-data settings should control both directions.
+
+### 20.5 Mobile UI example
+
+The file list should include cloud-only files, even though their contents are not yet stored locally.
+
+For example:
+
+```text
+---------------------------------------
+           SYNCED FOLDER
+---------------------------------------
+
+Mode: AUTO
+Connectivity: Wi-Fi only
+
+---------------------------------------
+
+holiday.jpg
+1.2 MB
+[✓ Synced]
+
+video.mp4
+200 MB
+[↑ Uploading 65%]
+
+photo-new.jpg
+3.2 MB
+[📱 Device only]
+
+document.pdf
+5.4 MB
+[☁ Cloud only]
+
+archive.zip
+80 MB
+[↓ Downloading 25%]
+
+---------------------------------------
+```
+
+Cloud-only files should be represented as virtual entries.
+
+They must not be considered locally present until the download has completed and the file has been verified.
+
+### 20.6 Additional backend state
+
+Extend the backend schema to support cloud inventory and per-device sync state.
+
+**CloudObject**
+
+```text
+Id
+Bucket
+ObjectKey
+VersionId
+
+SizeBytes
+MimeType
+ChecksumSha256
+
+LastModifiedAt
+LastSeenAt
+
+IsPresentInCloud
+```
+
+**DeviceFile**
+
+The existing DeviceFile table should contain:
+
+```text
+DeviceId
+FileId
+RelativePath
+
+IsPresentOnDevice
+DeviceStatus
+
+LastReportedAt
+ChecksumSha256
+SizeBytes
+```
+
+Device presence must be tracked per device.
+
+For example, one phone may have downloaded a file while another has not.
+
+Do not put a single global `IsOnDevice` flag on CloudObject.
+
+**TransferJob**
+
+Extend the existing transfer job:
+
+```text
+Id
+DeviceId
+FileId
+
+Direction
+  upload | download
+
+ObjectKey
+ObjectVersionId
+
+SizeBytes
+ChecksumSha256
+
+Status
+RetryCount
+LastError
+
+S3UploadId
+
+CreatedAt
+UpdatedAt
+CompletedAt
+```
+
+### 20.7 Download implementation
+
+S3 supports HTTP Range requests for downloading objects.
+
+This makes resumable downloads relatively straightforward.
+
+The app should:
+
+1. Request a download job from the backend.
+2. Retrieve the object metadata and expected size.
+3. Download the file into a temporary location.
+4. Resume from the last downloaded byte offset using HTTP Range requests.
+5. Persist download progress and metadata.
+6. Verify the completed file size and checksum.
+7. Move the completed file into the synced folder.
+8. Update local SQLite.
+9. Report the updated device manifest to the backend.
+
+If the application is interrupted, retain the partial file and resume only if the remote object version/ETag still matches.
+
+Otherwise, restart the download to avoid combining bytes from different object versions.
+
+#### iOS downloads
+
+Use:
+
+`URLSessionDownloadTask`
+
+with a background URLSession configuration.
+
+Persist task IDs and temporary-file information so downloads can be recovered after relaunch.
+
+#### Android downloads
+
+Use WorkManager with a foreground worker for long-running downloads.
+
+Write to a temporary file and use Range requests to resume interrupted transfers.
+
+Both platforms must obey the connectivity policy.
+
+### 20.8 Cloud inventory
+
+The backend needs to know what exists in S3 independently of what individual devices report.
+
+For the initial implementation of two-way sync, periodically use:
+
+`ListObjectsV2`
+
+to populate the CloudObject table.
+
+Later, S3 event notifications (for example through SQS) could be used to update the inventory more efficiently, with periodic full reconciliation as a safety net.
+
+S3 object keys are flat strings. Folder structures are represented through prefixes.
+
+Define a consistent mapping between local relative paths and S3 object keys.
+
+### 20.9 Conflict handling
+
+Two-way synchronisation introduces additional complexity.
+
+For example:
+
+- A file is modified locally.
+- The cloud version is also modified.
+- Both versions now differ.
+
+The system needs a conflict resolution strategy.
+
+For the first implementation, avoid silently overwriting files.
+
+A reasonable initial approach is to preserve both versions using conflict-suffixed filenames.
+
+Also consider:
+
+- File renames.
+- File deletions.
+- Cloud deletion propagation.
+- S3 versioning.
+- Duplicate filenames.
+- Storage limits on mobile devices.
+- Selective synchronisation.
+
+**Do not implement automatic deletion propagation initially.**
+
+Explicit, user-initiated deletion of individual files on the device or in the cloud is in scope from the start (section 17). What is deferred is automatic propagation, where a deletion on one side is mirrored to the other.
+
+A missing file in a partial manifest must not be interpreted as an intentional deletion.
+
+Use explicit deletion events and tombstones in a later iteration.
+
+### 20.10 Suggested two-way implementation phases
+
+1. Implement cloud object inventory.
+2. Compare cloud inventory with each device's latest complete manifest.
+3. Display Device only / Cloud only / Synced states.
+4. Add manual downloads.
+5. Implement resumable Range-based downloads.
+6. Add native background download support.
+7. Enable automatic downloads in Auto mode.
+8. Add conflict handling and versioning.
+9. Add deletion and rename semantics.
+10. Eventually support selective synced folders.
+
+---
+
+## 21. Failure scenarios and testing
+
+### 21.1 Failure scenarios
+
+The following scenarios should be tested.
+
+| Scenario | Expected behaviour |
+| --- | --- |
+| App backgrounded during upload | Native transfer continues where permitted |
+| App force-quit | Recover/reconcile on next launch |
+| Device loses connectivity | Pause or retry |
+| Wi-Fi changes to mobile data | Respect connectivity preference |
+| Presigned URL expires | Request a new URL |
+| Part upload succeeds but response is lost | Reconcile using ListParts |
+| Backend restarts | Recover jobs from SQLite |
+| Device reboots | Recover persistent queue |
+| User switches Auto to Manual | Stop scheduling new transfers |
+| User taps Upload repeatedly | Avoid duplicate jobs |
+| S3 multipart upload expires/aborts | Mark job appropriately and restart if needed |
+| Local file deleted | Update device inventory |
+| User deletes file while it is uploading | Abort multipart upload, clean temp parts, no orphaned S3 parts |
+| User deletes file from cloud in Auto mode | Object removed; device does not re-upload it |
+| Dashboard requests device deletion while device offline | Command stays pending; executed and acknowledged on next contact |
+| Deletion event sent twice | Idempotent; no error, no duplicate state |
+| Old manifest arrives after a deletion | Tombstone prevents the file being resurrected |
+| Device goes offline | Preserve last reported inventory |
+| Insufficient local storage | Report failure without corrupting files |
+| iOS defers background transfer | Show queued/deferred state |
+| Android worker is stopped | Retry/reconcile safely |
+
+For every recovery scenario, verify that the app does not incorrectly report missing bytes as uploaded.
+
+Many of these scenarios (background execution, force-quit, reboot, OS deferral) are only realistically testable by hand on emulators and real devices. Keep a short manual test checklist based on this table and run it before each phase is signed off.
+
+### 21.2 Automated tests
+
+The project should include a basic, fast automated test suite. The aim is not full coverage, but to protect the core logic (auth, idempotency, state transitions, deletion rules) and the main happy paths so regressions are caught early. Tests are written alongside each phase, not at the end.
+
+#### Backend (`backend/`) — xUnit
+
+**Unit tests** for pure logic:
+
+- Object key derivation (`{prefix}{deviceId}/{fileId}/{filename}`), including rejecting path traversal and keys outside the prefix.
+- Part size / part count calculation, including files smaller than one part and the 5 MiB minimum.
+- Progress calculation from a `ListParts` result.
+- Manifest merge rules: upserts, incomplete manifests never mark files absent, tombstones are not resurrected.
+- Status transitions for upload jobs and device commands.
+
+**Integration tests** using `WebApplicationFactory` with a temporary SQLite database and a **fake S3 implementation** behind an `IObjectStorage` interface (no AWS calls):
+
+- Login: correct password succeeds, wrong password fails, rate limiting triggers.
+- Protected endpoints return 401 without a valid session or token; revoked device tokens are rejected on refresh.
+- Device login registers a device; repeated login updates it rather than duplicating it.
+- Manifest submission is idempotent.
+- Creating an upload job twice for the same file returns the same job.
+- Start → presigned URLs → complete flow updates job and file state.
+- Cloud deletion aborts an active upload and marks the file; device delete commands are created, fetched and acknowledged.
+
+**Optional S3 smoke test** (skipped by default, enabled with an environment variable): runs a small real multipart upload, completion and deletion against the real bucket under a `test/` prefix.
+
+#### Dashboard (`backend/web/`) — Vitest + React Testing Library
+
+- Login form: error shown on failure, redirect on success.
+- Device list and device files page render the expected statuses from mocked API responses (Waiting, Uploading %, Synced, Failed, stale device indicator).
+- Delete actions show a confirmation and call the correct endpoint.
+
+#### Mobile (`mobile/`) — Jest (`jest-expo`)
+
+Keep the sync logic in plain TypeScript modules separate from UI and native code so it can be unit tested with the native uploader and network state mocked:
+
+- Queue scheduling respects Auto / Manual and Wi-Fi-only / Wi-Fi-and-mobile-data.
+- Switching Auto → Manual stops new uploads from being scheduled.
+- Files marked `ExcludeFromAutoUpload` are not auto-uploaded.
+- Recovery: given local queue state and a `ListParts` result, only missing parts are re-uploaded.
+- Local deletion cancels transfers and creates a tombstone.
+- API client refreshes the access token using the device token on 401.
+
+#### End-to-end tests
+
+- **Dashboard E2E (Playwright):** start the backend with the fake S3 implementation and a seeded database, then test login, viewing devices and files, and logout.
+- **Mobile E2E (Maestro, on Android emulator and iOS simulator):** a small number of flows against a locally running backend: log in, generate a test file, see it listed, upload it in Manual mode and see it reach Synced (real S3 bucket, `test/` prefix), then delete it.
+
+Mobile E2E tests are slower and need emulators, so they are run manually or before releases rather than on every change.
+
+#### Running tests
+
+Each part of the project should have a single command to run its tests (e.g. `dotnet test` in `backend/`, `npm test` in `backend/web/` and `mobile/`), documented in the project's `AGENTS.md` / README. Unit and backend integration tests must not require AWS credentials or a running emulator.
+
+## 22. Security and operational requirements
+
+- Require HTTPS outside local development.
+- Never expose AWS credentials to the mobile app or browser.
+- Use presigned URLs for individual multipart parts.
+- Restrict S3 access to the configured bucket and prefix.
+- Validate object keys and part numbers on the backend.
+- Limit maximum file size.
+- Limit multipart part count.
+- Limit concurrent uploads.
+- Avoid logging presigned URLs.
+- Configure S3 lifecycle cleanup for incomplete multipart uploads.
+- Use server-controlled object key prefixes.
+- Enable encryption at rest.
+- Use least-privilege IAM permissions.
+- Add API rate limiting.
+- Do not trust device-reported upload completion without verifying S3.
+- Do not infer device file deletion from an incomplete inventory report.
+- Only the backend may delete S3 objects; never issue presigned DELETE URLs to clients.
+
+## 23. Definition of done
+
+The initial one-way implementation is complete when:
+
+**Backend**
+
+- ASP.NET Core API runs successfully.
+- Password authentication works using environment configuration.
+- SQLite stores devices, device inventories and upload jobs.
+- Device manifests can be submitted and queried.
+- S3 multipart uploads can be created and completed.
+- Presigned URLs are generated securely.
+- Multipart progress can be reconciled against S3.
+- Completed objects are verified.
+
+**Mobile**
+
+- Expo app works on Android and iOS.
+- Login is required.
+- Device registration works.
+- Local SQLite persists inventory and queues.
+- Test files can be generated.
+- Auto and Manual modes work.
+- Wi-Fi-only and Wi-Fi-and-mobile-data settings work.
+- Files are reported to the backend.
+- Multipart uploads work.
+- Progress is visible.
+- Background transfers are implemented using native platform facilities.
+- Interrupted transfers can recover.
+- Files can be deleted from the device, the cloud, or both.
+
+**Dashboard**
+
+- Login is required.
+- Devices are listed.
+- Device metadata is displayed.
+- Device file inventories are displayed.
+- Files waiting for upload are visible.
+- Active uploads show progress.
+- Completed uploads are visible.
+- Failed uploads are identifiable.
+- Last inventory report is displayed.
+- Stale device information is clearly identified.
+- Files can be deleted from the cloud, and device deletions can be requested and tracked.
+
+**Future two-way extension**
+
+- Cloud inventory is maintained.
+- Device-only and cloud-only files are identified.
+- Synced files are identified.
+- Manual uploads and downloads work.
+- Automatic uploads and downloads work.
+- Background downloads work.
+- Connectivity restrictions apply to both directions.
+- Conflicts and deletion semantics are defined.
+
+**Testing**
+
+- Backend unit and integration tests pass without AWS credentials (section 21.2).
+- Dashboard component tests and the Playwright login/device-list E2E test pass.
+- Mobile sync-logic unit tests pass.
+- Maestro happy-path flow (login → generate → upload → synced → delete) passes on at least one Android emulator and one iOS simulator.
+- The manual failure-scenario checklist (section 21.1) has been run.
+
+---
+
+## 24. Project layout, local development and deployment
+
+### 24.1 Repository layout
+
+```text
+filesync/
+  s3-device-file-sync-design.md
+  backend/                 ASP.NET Core API (C#)
+    web/                   React + TypeScript dashboard (Vite), built into the API's wwwroot
+  mobile/                  React Native / Expo app (TypeScript + native Swift/Kotlin modules)
+```
+
+The dashboard is built as static files and served by the ASP.NET Core backend from the same origin as the API. This means:
+
+- a single process and a single port in production;
+- the dashboard's session cookie works without any cross-origin (CORS) setup;
+- in development, the Vite dev server proxies `/api` to the local backend.
+
+### 24.2 Local development
+
+- Backend listens on `http://0.0.0.0:5080` (port configurable) using a local `.env`, so emulators and physical devices on the LAN can reach it.
+- The mobile app's API base URL is configuration, never hard-coded:
+
+| Client | Backend URL |
+| --- | --- |
+| iOS simulator | `http://localhost:5080` |
+| Android emulator | `http://10.0.2.2:5080` |
+| Physical device on the same Wi-Fi | `http://<mac-lan-ip>:5080` |
+| Production | `https://<hetzner-ip>` |
+
+- Plain HTTP is allowed only in development builds. Android needs cleartext traffic enabled for debug builds only. iOS needs an App Transport Security exception (`NSAllowsLocalNetworking`, or a dev-only arbitrary-loads exception for LAN IPs).
+- Uploads go directly from the device or emulator to S3 over HTTPS, so emulators need normal internet access. Local development uses the real S3 bucket.
+
+### 24.3 Production hosting (Hetzner)
+
+The backend runs on a Hetzner Linux server reachable by **IP address only (no domain)**.
+
+```text
+Internet ──HTTPS :443──> Caddy (TLS, reverse proxy) ──HTTP 127.0.0.1:5080──> ASP.NET Core API (+ dashboard)
+                                                                                  │
+                                                                                  └── SQLite file on local disk
+```
+
+- **TLS without a domain.** Let's Encrypt issues publicly trusted certificates for IP addresses (generally available since January 2026). They require the `shortlived` profile (about 6 days validity) and HTTP-01 or TLS-ALPN-01 validation. Caddy obtains and renews them automatically:
+
+  ```caddyfile
+  <hetzner-ip> {
+    tls {
+      issuer acme {
+        profile shortlived
+      }
+    }
+    reverse_proxy 127.0.0.1:5080
+  }
+  ```
+
+  Use a recent Caddy release (IP-certificate issuance via profiles was fixed during 2026). Ports 80 and 443 must be open for validation and renewal. Because certificates only last about 6 days, renewal must be fully automatic; monitor certificate expiry.
+- **Fallback** if IP certificates cause problems: use a free wildcard-DNS hostname such as `<ip-with-dashes>.sslip.io` with a normal Let's Encrypt certificate. A custom domain can be added later without changing the architecture.
+- The API binds to `127.0.0.1` only; Caddy is the only public entry point. Firewall: allow 22, 80 and 443 only.
+- Run the API as a `systemd` service under a dedicated non-root user. Publish with `dotnet publish` (framework-dependent, or self-contained so the server needs no .NET runtime).
+- Secrets go in an environment file readable only by the service user (e.g. `/etc/filesync/filesync.env`), never in the repository.
+- SQLite lives on local disk (e.g. `/var/lib/filesync/sync.db`) in WAL mode, with a scheduled backup (e.g. a nightly `sqlite3 .backup` copied off-box).
+- ASP.NET Core must be configured for forwarded headers from Caddy so it knows requests arrived over HTTPS (needed for `Secure` cookies and correct scheme).
+
+### 24.4 AWS setup
+
+- One S3 bucket with all public access blocked and default encryption (SSE-S3) enabled.
+- Versioning disabled for the demo (see 17.7).
+- Lifecycle rule: abort incomplete multipart uploads after 1–3 days.
+- Dedicated IAM user for the backend with an access key, limited to the bucket and `S3_PREFIX`:
+  - `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` on `arn:aws:s3:::<bucket>/<prefix>*`
+  - `s3:ListBucket`, `s3:ListBucketMultipartUploads` on `arn:aws:s3:::<bucket>`, conditioned on the prefix.
+- Long-term IAM user credentials (rather than temporary credentials) are used so presigned URLs can be valid for up to 7 days (see section 3).
+- S3 CORS is not needed for native mobile uploads. It is only needed if the dashboard later downloads or previews objects directly from S3.
+
+### 24.5 Source control
+
+- The whole project (`backend/`, `backend/web/`, `mobile/`, this design document) lives in a single Git repository rooted at `filesync/`, default branch `main`.
+- Commit in small, logical steps as work progresses (e.g. per feature or phase milestone), with tests passing.
+- Commit messages are short and descriptive, focusing on why the change was made.
+- **Commit messages must not contain tool or AI attribution of any kind**: no `Co-Authored-By:` trailers, no "Generated with ..." lines, no other suffixes.
+- Secrets never enter the repository: `.env` files, local databases and build output are gitignored; only `.env.example` templates are committed.
+
+---
+
+## 25. Key architectural decisions
+
+To summarise the important decisions:
+
+1. **SQLite on both mobile and backend.** Mobile SQLite stores the local inventory and durable queue. Backend SQLite stores the central device inventory, reported file states and transfer jobs.
+2. **Device inventory reporting is essential.** The mobile app must tell the backend what files it has, including files that have never been uploaded.
+3. **S3 is authoritative for cloud data.** Use S3 to verify completed objects and accepted multipart parts. Don't maintain a duplicate authoritative part ledger.
+4. **Uploads go directly to S3.** The backend controls the multipart lifecycle and issues presigned URLs, but does not proxy large file contents.
+5. **Use native background transfers.** iOS background URLSession and Android WorkManager/foreground execution are required for reliable background behaviour.
+6. **Auto and Manual are independent of connectivity.** Auto schedules transfers automatically; Manual requires user action. Wi-Fi-only and Wi-Fi-and-mobile-data control which networks may be used.
+7. **The backend maintains shared state, not device authority.** It stores each device's last-reported inventory, but the device decides what it actually has and whether to upload or download.
+8. **Start with one-way sync.** Get reliable device-to-cloud uploads working before introducing downloads, conflicts, deletions and full synced-folder semantics.
+9. **Design for recovery.** Every transfer must survive network interruptions, application restarts and background execution constraints.
+10. **Keep the initial implementation deliberately small.** One bucket, one shared password, a handful of devices, generated test files and a straightforward dashboard.
+11. **Password at the door, device tokens for the long haul.** Both clients require the shared password. The dashboard then uses a same-origin session cookie; the mobile app uses a revocable per-device token so background uploads keep working without storing the password.
+12. **Explicit deletion only.** Users can delete files on the device, in the cloud, or both, but deletions are never inferred or propagated automatically.
+13. **One deployable backend.** The API serves the dashboard, runs behind Caddy on a Hetzner box addressed by IP, and uses a Let's Encrypt IP certificate for HTTPS.
+
+**The overall objective:** a simple but properly engineered file synchronisation system, where devices maintain their own durable queues, the backend maintains a central inventory, and S3 stores the actual cloud files. The same architecture can then evolve naturally into a two-way synced-folder system.
