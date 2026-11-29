@@ -145,6 +145,13 @@ public class DeletionTests : IDisposable
         var (device, job) = await SyncedFileAsync();
         (await device.PostAsync("/api/devices/device-1/files/file-1/deleted-locally", null)).EnsureSuccessStatusCode();
         Assert.True(_app.Storage.Objects.ContainsKey(job.ObjectKey));
+
+        // Still listed as a cloud-only file, so it can be deleted from the cloud later; gone once that happens.
+        var file = (await FileAsync(device))!;
+        Assert.False(file.IsPresentOnDevice);
+        Assert.Equal("synced", file.SyncStatus);
+        (await device.DeleteAsync("/api/devices/device-1/files/file-1/cloud")).EnsureSuccessStatusCode();
+        Assert.Null(await FileAsync(device));
     }
 
     [Fact]

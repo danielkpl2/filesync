@@ -23,7 +23,9 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
     public async Task<List<DeviceFileDto>> GetFilesAsync(string deviceId, CancellationToken ct)
     {
         var files = await db.DeviceFiles.AsNoTracking()
-            .Where(f => f.DeviceId == deviceId && f.DeletedOnDeviceAt == null)
+            // Files deleted on the device stay listed while their cloud copy exists (cloud-only), so the dashboard
+            // shows them and can delete them from the cloud.
+            .Where(f => f.DeviceId == deviceId && (f.DeletedOnDeviceAt == null || (f.CloudVerifiedAt != null && f.CloudDeletedAt == null)))
             .OrderBy(f => f.RelativePath)
             .ToListAsync(ct);
         var jobs = await LatestJobsAsync(deviceId, ct);
