@@ -61,6 +61,13 @@ public static class DeviceEndpoints
             return new { fileId = file.Id, file.DeletedOnDeviceAt };
         }).RequireAuthorization(AuthSetup.DevicePolicy);
 
+        // Device command: ask the device to delete its local copy; it acts on its next sync (design spec 17.4).
+        devices.MapPost("/{deviceId}/files/{fileId}/delete-on-device", async (string deviceId, string fileId, FileDeletionService deletions, CancellationToken ct) =>
+        {
+            var file = await deletions.RequestDeviceDeletionAsync(deviceId, fileId, ct);
+            return new { fileId = file.Id, file.DeleteOnDeviceRequestedAt, file.DeletedOnDeviceAt };
+        }).RequireAuthorization(AuthSetup.DashboardPolicy);
+
         devices.MapDelete("/{deviceId}/files/{fileId}/cloud", async (string deviceId, string fileId, ClaimsPrincipal user, FileDeletionService deletions, CancellationToken ct) =>
         {
             user.EnsureCanAccessDevice(deviceId);

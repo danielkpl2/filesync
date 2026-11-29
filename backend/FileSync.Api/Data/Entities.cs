@@ -48,6 +48,11 @@ public class DeviceFile
 
     public DateTime? DeletedOnDeviceAt { get; set; }
     public DateTime? CloudDeletedAt { get; set; }
+    /// <summary>
+    /// Dashboard asked the device to delete its local copy (a device command). Pending until the device reports
+    /// the deletion via deleted-locally; the device learns about it from sync-state, so offline devices catch up.
+    /// </summary>
+    public DateTime? DeleteOnDeviceRequestedAt { get; set; }
 
     public Device? Device { get; set; }
 }

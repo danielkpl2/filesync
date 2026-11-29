@@ -130,6 +130,21 @@ describe("SyncEngine", () => {
   });
 });
 
+describe("SyncEngine device commands", () => {
+  it("deletes files the dashboard asked this device to delete", async () => {
+    const deleted: string[] = [];
+    const { engine, files } = setup([scanned("a.bin"), scanned("b.bin")], async () => undefined);
+    await engine.rescan();
+    const a = files.files.find((f) => f.filename === "a.bin")!;
+    const remote = [{ id: a.id, syncStatus: "synced", sizeBytes: 10, cloudDeletedAt: null, deleteOnDeviceRequestedAt: "2026-11-29T09:00:00Z" }];
+    const second = setup([scanned("a.bin"), scanned("b.bin")], async () => undefined, remote);
+    second.files.files = files.files;
+    (second.engine as unknown as { deps: { deleteLocal: (id: string) => Promise<void> } }).deps.deleteLocal = async (id) => void deleted.push(id);
+    await second.engine.scanAndReport();
+    expect(deleted).toEqual([a.id]);
+  });
+});
+
 function tombstone(id: string): LocalFile {
   return {
     id,

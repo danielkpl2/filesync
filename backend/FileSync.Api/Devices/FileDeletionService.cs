@@ -27,6 +27,20 @@ public sealed class FileDeletionService(
     }
 
     /// <summary>
+    /// Dashboard-initiated device deletion: records a pending request that the device picks up from sync-state.
+    /// Any active upload is aborted (uploading a file that is about to be deleted is pointless). Idempotent.
+    /// </summary>
+    public async Task<DeviceFile> RequestDeviceDeletionAsync(string deviceId, string fileId, CancellationToken ct)
+    {
+        var file = await FindAsync(deviceId, fileId, ct);
+        if (file.DeletedOnDeviceAt is not null) return file;
+        await uploads.AbortActiveForFileAsync(deviceId, fileId, "Deletion requested from dashboard", ct);
+        file.DeleteOnDeviceRequestedAt ??= time.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(ct);
+        return file;
+    }
+
+    /// <summary>
     /// Deletes the file's S3 object (aborting any active upload first) and verifies it is gone. Idempotent:
     /// deleting a file that is not in the cloud succeeds.
     /// </summary>

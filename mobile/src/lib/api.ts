@@ -72,6 +72,8 @@ export interface BackendFileState {
   uploadedBytes: number;
   cloudVerifiedAt: string | null;
   cloudDeletedAt: string | null;
+  /** Dashboard asked this device to delete its local copy. */
+  deleteOnDeviceRequestedAt?: string | null;
 }
 
 interface TokenResponse {

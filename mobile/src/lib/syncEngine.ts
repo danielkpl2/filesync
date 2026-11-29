@@ -22,6 +22,8 @@ export interface SyncEngineDeps {
   newId: () => string;
   appVersion: string;
   now?: () => number;
+  /** Deletes a file locally when the dashboard requested it (device command). */
+  deleteLocal?: (fileId: string) => Promise<void>;
 }
 
 export interface ReportResult {
@@ -115,6 +117,11 @@ export class SyncEngine {
     for (const f of await this.deps.files.all()) {
       const r = byId.get(f.id);
       if (!r || f.deletedAt !== null) continue;
+      // Device command from the dashboard: delete the local copy (tombstoned and reported like a user deletion).
+      if (r.deleteOnDeviceRequestedAt && this.deps.deleteLocal) {
+        await this.deps.deleteLocal(f.id);
+        continue;
+      }
       if (r.syncStatus === "synced" && f.localStatus !== "completed" && r.sizeBytes === f.sizeBytes) {
         await this.deps.files.update(f.id, { localStatus: "completed", uploadedBytes: f.sizeBytes, uploadRequested: false, lastError: null });
       } else if (r.cloudDeletedAt && f.localStatus === "completed") {

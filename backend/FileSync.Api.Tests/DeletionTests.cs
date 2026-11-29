@@ -49,6 +49,36 @@ public class DeletionTests : IDisposable
     }
 
     [Fact]
+    public async Task Dashboard_device_deletion_is_a_pending_request_until_the_device_reports_it()
+    {
+        var (device, _) = await _app.DeviceClientAsync();
+        await TestApp.PutManifestAsync(device, "device-1", "scan-1", true, TestApp.File("file-1", 10 * MiB));
+        var job = (await (await device.PostAsJsonAsync("/api/uploads", new { deviceId = "device-1", fileId = "file-1", sizeBytes = 10 * MiB }))
+            .Content.ReadFromJsonAsync<UploadJobDto>())!;
+        (await device.PostAsync($"/api/uploads/{job.JobId}/start", null)).EnsureSuccessStatusCode();
+        var dashboard = await _app.DashboardClientAsync();
+
+        // Devices can't issue device commands; the dashboard can, repeatedly (idempotent).
+        Assert.Equal(HttpStatusCode.Forbidden, (await device.PostAsync("/api/devices/device-1/files/file-1/delete-on-device", null)).StatusCode);
+        (await dashboard.PostAsync("/api/devices/device-1/files/file-1/delete-on-device", null)).EnsureSuccessStatusCode();
+        (await dashboard.PostAsync("/api/devices/device-1/files/file-1/delete-on-device", null)).EnsureSuccessStatusCode();
+
+        // The device sees the request in sync-state; the active upload was aborted.
+        var state = await device.GetFromJsonAsync<JsonElement>("/api/devices/device-1/sync-state");
+        var remote = state.GetProperty("files").EnumerateArray().Single(f => f.GetProperty("id").GetString() == "file-1");
+        Assert.NotEqual(JsonValueKind.Null, remote.GetProperty("deleteOnDeviceRequestedAt").ValueKind);
+        Assert.Equal("aborted", (await device.GetFromJsonAsync<UploadJobDto>($"/api/uploads/{job.JobId}"))!.Status);
+
+        // A manifest still listing the file (sent before the device acted) doesn't cancel the request.
+        await TestApp.PutManifestAsync(device, "device-1", "scan-2", true, TestApp.File("file-1", 10 * MiB));
+        Assert.NotNull((await FileAsync(dashboard))!.DeleteOnDeviceRequestedAt);
+
+        // Once the device reports the deletion, the file leaves the inventory.
+        (await device.PostAsync("/api/devices/device-1/files/file-1/deleted-locally", null)).EnsureSuccessStatusCode();
+        Assert.Null(await FileAsync(dashboard));
+    }
+
+    [Fact]
     public async Task Cloud_delete_is_idempotent_and_allowed_from_dashboard()
     {
         await SyncedFileAsync();

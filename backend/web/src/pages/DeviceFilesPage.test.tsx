@@ -50,6 +50,51 @@ describe("DeviceFilesPage", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("may be out of date");
   });
 
+  it("deletes a file everywhere after choosing in the dialog", async () => {
+    const calls = mockFetch({
+      "GET /api/devices/device-1": { body: device() },
+      "GET /api/devices/device-1/files": { body: files },
+      "DELETE /api/devices/device-1/files/a/cloud": { status: 204 },
+      "POST /api/devices/device-1/files/a/delete-on-device": { status: 204 },
+    });
+    render(<DeviceFilesPage deviceId="device-1" />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Delete holiday.jpg" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete holiday.jpg?" });
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(3);
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Delete everywhere/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.url}`)).toEqual([
+      "DELETE /api/devices/device-1/files/a/cloud",
+      "POST /api/devices/device-1/files/a/delete-on-device",
+    ]);
+  });
+
+  it("only offers device deletion for files that are not in the cloud, and cancel does nothing", async () => {
+    const calls = mockFetch({ "GET /api/devices/device-1": { body: device() }, "GET /api/devices/device-1/files": { body: files } });
+    render(<DeviceFilesPage deviceId="device-1" />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Delete video-02.mp4" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getAllByRole("radio").map((r) => r.closest("label")!.textContent)).toEqual([
+      expect.stringMatching(/^Delete from device/),
+    ]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("shows pending device deletions", async () => {
+    mockFetch({
+      "GET /api/devices/device-1": { body: device() },
+      "GET /api/devices/device-1/files": { body: [file({ id: "p", filename: "old.mov", deleteOnDeviceRequestedAt: new Date().toISOString() })] },
+    });
+    render(<DeviceFilesPage deviceId="device-1" />);
+    expect(within(await screen.findByText("old.mov").then((e) => e.closest("tr")!)).getByText("Deletion pending")).toBeInTheDocument();
+  });
+
   it("revokes a device after confirmation", async () => {
     const calls = mockFetch({
       "GET /api/devices/device-1": { body: device() },

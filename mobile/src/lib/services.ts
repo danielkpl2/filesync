@@ -4,7 +4,8 @@ import { BackgroundUploader } from "../../modules/background-uploader";
 import { ApiClient } from "./api";
 import { appVersion, defaultApiUrl, defaultDeviceName } from "./config";
 import { FileRepo, openDb, SettingsRepo } from "./db";
-import { managedFileUri, readFileRange, scanManagedFiles } from "./fileStore";
+import { deleteFile } from "./deletion";
+import { deleteManagedFile, managedFileUri, readFileRange, scanManagedFiles } from "./fileStore";
 import { JsTransferExecutor } from "./jsTransferExecutor";
 import { NativeTransferExecutor, type BackgroundUploaderPort } from "./nativeTransferExecutor";
 import { secureCredentialStore } from "./secureCredentials";
@@ -59,7 +60,7 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
     credentials: secureCredentialStore,
     onAuthLost: hooks.onAuthLost,
   });
-  const engine = new SyncEngine({
+  const engine: SyncEngine = new SyncEngine({
     api,
     files,
     settings: settingsRepo,
@@ -67,16 +68,23 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
     scan: scanManagedFiles,
     newId: Crypto.randomUUID,
     appVersion,
+    // Late-bound: the upload coordinator is created below.
+    deleteLocal: (fileId): Promise<void> =>
+      deleteFile(
+        { api, files, deviceId: () => hooks.getSettings().deviceId, cancelUpload: (id): Promise<void> => uploads.cancelFile(id), deleteLocalFile: deleteManagedFile },
+        fileId,
+        "device",
+      ),
   });
   const executor = createTransferExecutor();
-  const uploads = new UploadCoordinator({
+  const uploads: UploadCoordinator = new UploadCoordinator({
     api,
     files,
     executor,
     getSettings: hooks.getSettings,
     getNetwork: hooks.getNetwork,
     fileUri: managedFileUri,
-    requestReport: () => engine.scanAndReport(),
+    requestReport: (): Promise<unknown> => engine.scanAndReport(),
     onChange: hooks.onChange,
     onAuthLost: hooks.onAuthLost,
   });

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type DeviceFile, type SyncStatus } from "../api";
+import { DeleteFileDialog } from "../components/DeleteFileDialog";
 import { FileCountsView } from "../components/FileCountsView";
 import { StatusBadge } from "../components/StatusBadge";
 import { connectivityLabel, formatBytes, formatDateTime, formatRelative, platformLabel, syncModeLabel } from "../format";
@@ -16,6 +17,7 @@ const FILTERS: Array<{ value: SyncStatus | "all"; label: string }> = [
 
 export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
   const [filter, setFilter] = useState<SyncStatus | "all">("all");
+  const [deleting, setDeleting] = useState<DeviceFile | null>(null);
   const { data, error, refresh } = usePolling(
     async () => {
       const [device, files] = await Promise.all([api.device(deviceId), api.deviceFiles(deviceId)]);
@@ -94,21 +96,46 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
                 <th>In cloud</th>
                 <th>Status</th>
                 <th>Last update</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               {visible.map((f) => (
-                <FileRow key={f.id} file={f} />
+                <FileRow key={f.id} file={f} onDelete={() => setDeleting(f)} />
               ))}
             </tbody>
           </table>
         </div>
       )}
+      {deleting && (
+        <DeleteFileDialog
+          deviceId={device.id}
+          deviceName={device.name}
+          file={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeleting(null);
+            void refresh();
+          }}
+        />
+      )}
     </>
   );
 }
 
-function FileRow({ file: f }: { file: DeviceFile }) {
+function deviceCell(f: DeviceFile) {
+  if (f.deleteOnDeviceRequestedAt) return "Deletion pending";
+  return f.isPresentOnDevice ? "Yes" : "No";
+}
+
+function cloudCell(f: DeviceFile) {
+  if (f.cloudVerifiedAt) return "Yes (verified)";
+  return f.cloudDeletedAt ? "Deleted" : "No";
+}
+
+function FileRow({ file: f, onDelete }: { file: DeviceFile; onDelete: () => void }) {
   return (
     <tr>
       <td>
@@ -117,12 +144,19 @@ function FileRow({ file: f }: { file: DeviceFile }) {
         {f.lastError && <div className="error small">{f.lastError}</div>}
       </td>
       <td>{formatBytes(f.sizeBytes)}</td>
-      <td>{f.isPresentOnDevice ? "Yes" : "No"}</td>
-      <td title={f.cloudObjectKey ?? undefined}>{f.cloudVerifiedAt ? "Yes (verified)" : "No"}</td>
+      <td title={f.deleteOnDeviceRequestedAt ? `Requested ${formatDateTime(f.deleteOnDeviceRequestedAt)}; the device deletes it when it next syncs` : undefined}>
+        {deviceCell(f)}
+      </td>
+      <td title={f.cloudObjectKey ?? undefined}>{cloudCell(f)}</td>
       <td>
         <StatusBadge file={f} />
       </td>
       <td title={formatDateTime(f.lastReportedAt)}>{formatRelative(f.lastReportedAt)}</td>
+      <td>
+        <button type="button" className="secondary small" onClick={onDelete} aria-label={`Delete ${f.filename}`}>
+          Delete…
+        </button>
+      </td>
     </tr>
   );
 }

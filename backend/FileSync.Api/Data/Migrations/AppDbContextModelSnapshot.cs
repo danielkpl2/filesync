@@ -97,6 +97,9 @@ namespace FileSync.Api.Data.Migrations
                     b.Property<DateTime?>("CloudVerifiedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("DeleteOnDeviceRequestedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("DeletedOnDeviceAt")
                         .HasColumnType("TEXT");
 

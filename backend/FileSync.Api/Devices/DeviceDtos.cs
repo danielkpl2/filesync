@@ -59,7 +59,8 @@ public sealed record DeviceFileDto(
     DateTime? CloudVerifiedAt,
     DateTime? CloudDeletedAt,
     DateTime LastReportedAt,
-    string? LastError);
+    string? LastError,
+    DateTime? DeleteOnDeviceRequestedAt = null);
 
 public sealed record DashboardSummaryDto(
     int DeviceCount,

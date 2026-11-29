@@ -70,7 +70,8 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         var uploaded = status == SyncStatuses.Synced ? f.SizeBytes : job?.UploadedBytes ?? 0;
         return new DeviceFileDto(f.Id, f.Filename, f.RelativePath, f.SizeBytes, f.MimeType, f.ModifiedAt,
             f.IsPresentOnDevice, f.DeviceStatus, status, job?.Id, uploaded, UploadPlanning.Progress(uploaded, f.SizeBytes),
-            f.CloudObjectKey, f.CloudVerifiedAt, f.CloudDeletedAt, f.LastReportedAt, job?.LastError ?? f.LastError);
+            f.CloudObjectKey, f.CloudVerifiedAt, f.CloudDeletedAt, f.LastReportedAt, job?.LastError ?? f.LastError,
+            f.DeleteOnDeviceRequestedAt);
     }
 
     private static FileCounts Count(List<DeviceFileDto> files) => new(

@@ -41,6 +41,8 @@ export interface DeviceFile {
   cloudDeletedAt: string | null;
   lastReportedAt: string;
   lastError: string | null;
+  /** The dashboard asked the device to delete its local copy; pending until the device reports it. */
+  deleteOnDeviceRequestedAt?: string | null;
 }
 
 export interface DashboardSummary {
@@ -99,4 +101,8 @@ export const api = {
   device: (id: string) => request<DeviceSummary>("GET", `/api/devices/${encodeURIComponent(id)}`),
   deviceFiles: (id: string) => request<DeviceFile[]>("GET", `/api/devices/${encodeURIComponent(id)}/files`),
   revokeDevice: (id: string) => request<void>("POST", `/api/devices/${encodeURIComponent(id)}/revoke`),
+  deleteFromCloud: (deviceId: string, fileId: string) =>
+    request<void>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/cloud`),
+  deleteOnDevice: (deviceId: string, fileId: string) =>
+    request<void>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/delete-on-device`),
 };
