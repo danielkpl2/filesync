@@ -27,6 +27,14 @@ class PartInput : Record {
   @Field var completion: CompletionInput? = null
 }
 
+class DownloadInput : Record {
+  @Field var fileId: String = ""
+  @Field var url: String = ""
+  @Field var destUri: String = ""
+  @Field var expectedSize: Double = -1.0
+  @Field var allowCellular: Boolean = true
+}
+
 class CompletionInput : Record {
   @Field var url: String = ""
   @Field var token: String = ""
@@ -42,13 +50,53 @@ class BackgroundUploaderModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("BackgroundUploader")
-    Events("onPartCompleted", "onPartFailed")
+    Events("onPartCompleted", "onPartFailed", "onDownloadCompleted", "onDownloadFailed")
 
     OnStartObserving {
       ResultStore.listener = { result -> sendEvent(if (result.ok) "onPartCompleted" else "onPartFailed", result.toBundle()) }
+      DownloadEvents.listener = { event, body -> sendEvent(event, body) }
     }
     OnStopObserving {
       ResultStore.listener = null
+      DownloadEvents.listener = null
+    }
+
+    // One WorkManager job per file download (KEEP: re-enqueuing a running download doesn't restart it, unless
+    // replace = true, used to hand a deferred background job over to a foreground-service job).
+    AsyncFunction("enqueueDownload") { d: DownloadInput, replace: Boolean ->
+      val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+        .setInputData(
+          workDataOf(
+            DownloadWorker.KEY_FILE_ID to d.fileId,
+            DownloadWorker.KEY_URL to d.url,
+            DownloadWorker.KEY_DEST_URI to d.destUri,
+            DownloadWorker.KEY_EXPECTED_SIZE to d.expectedSize.toLong(),
+            DownloadWorker.KEY_ALLOW_CELLULAR to d.allowCellular,
+          )
+        )
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+        .addTag(DownloadWorker.TAG)
+        .addTag("file:${d.fileId}")
+        .build()
+      workManager.enqueueUniqueWork("filesync-dl:${d.fileId}", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
+      request.id.toString()
+    }
+
+    AsyncFunction("cancelDownload") { fileId: String ->
+      workManager.cancelUniqueWork("filesync-dl:$fileId").result.get()
+    }
+
+    AsyncFunction("getDownloads") {
+      workManager.getWorkInfosByTag(DownloadWorker.TAG).get()
+        .filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.BLOCKED }
+        .mapNotNull { info ->
+          val fileId = info.tags.firstOrNull { it.startsWith("file:") }?.removePrefix("file:") ?: return@mapNotNull null
+          mapOf(
+            "fileId" to fileId,
+            "state" to if (info.state == WorkInfo.State.RUNNING) "running" else "queued",
+            "bytesWritten" to info.progress.getLong(DownloadWorker.KEY_BYTES_WRITTEN, 0),
+          )
+        }
     }
 
     Constant("executorName") { "WorkManager" }

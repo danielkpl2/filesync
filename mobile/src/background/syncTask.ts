@@ -35,6 +35,9 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
     await services.engine.scanAndReport();
     network = networkKind(await Network.getNetworkStateAsync());
     await services.uploads.backgroundSweep(deadline);
+    // Auto + download only / two-way: hand missing cloud files to the native downloader.
+    await services.downloads.reconcile();
+    await services.downloads.sweep();
     return BackgroundTask.BackgroundTaskResult.Success;
   } catch (e) {
     if (e instanceof AuthLostError) return BackgroundTask.BackgroundTaskResult.Success;

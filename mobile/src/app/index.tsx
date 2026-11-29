@@ -11,6 +11,7 @@ import { useApp } from "@/state/AppProvider";
 const statusColor: Record<DisplayStatus, string> = {
   synced: colors.success,
   uploading: colors.primary,
+  downloading: colors.primary,
   waiting: colors.muted,
   failed: colors.danger,
   missing: colors.warning,

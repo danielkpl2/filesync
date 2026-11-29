@@ -51,12 +51,17 @@ enum ResultStore {
 /// Native transfer executor for iOS (design spec 13.1): each multipart part is a file-backed upload task in a
 /// background URLSession, so transfers continue while the app is suspended or terminated by the system.
 /// (iOS cancels them if the user force-quits the app; they are resumed from ListParts on the next launch.)
-final class UploadSession: NSObject, URLSessionDataDelegate {
+final class UploadSession: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
   static let shared = UploadSession()
   static let identifier = "com.danielkpl2.filesync.part-uploads"
 
   /// Set by the module while JS observes events.
   var listener: ((PartResult) -> Void)?
+  /// Download events (name, body) while JS observes; the app's file scan is the durable record of finished downloads.
+  var downloadListener: ((String, [String: Any]) -> Void)?
+  /// Download tasks whose file was moved into place in didFinishDownloadingTo, by task identifier.
+  private var finishedDownloads: [Int: Int64] = [:]
+  private var downloadErrors: [Int: (String, Int?)] = [:]
   /// Completion handler from `application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
   var backgroundCompletionHandler: (() -> Void)?
 
@@ -149,9 +154,82 @@ final class UploadSession: NSObject, URLSessionDataDelegate {
     }
   }
 
+  // MARK: - Downloads (design spec 20.0, phase 2c)
+
+  private func parseDownload(_ task: URLSessionTask) -> (fileId: String, dest: URL)? {
+    guard let parts = task.taskDescription?.split(separator: "|", maxSplits: 2), parts.count == 3, parts[0] == "dl",
+          let dest = URL(string: String(parts[2])) else { return nil }
+    return (String(parts[1]), dest)
+  }
+
+  /// Queues a background download. An existing download for the file is kept unless `replace`.
+  func enqueueDownload(fileId: String, url: String, destUri: String, allowCellular: Bool, replace: Bool) throws {
+    guard let source = URL(string: url), URL(string: destUri) != nil else {
+      throw NSError(domain: "BackgroundUploader", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid URL"])
+    }
+    let existing = allTasks().filter { parseDownload($0)?.fileId == fileId && ($0.state == .running || $0.state == .suspended) }
+    if !existing.isEmpty && !replace { return }
+    existing.forEach { $0.cancel() }
+    var request = URLRequest(url: source)
+    request.allowsCellularAccess = allowCellular
+    let task = session.downloadTask(with: request)
+    task.taskDescription = "dl|\(fileId)|\(destUri)"
+    task.resume()
+  }
+
+  func cancelDownload(_ fileId: String) {
+    allTasks().filter { parseDownload($0)?.fileId == fileId }.forEach { $0.cancel() }
+  }
+
+  func downloads() -> [[String: Any]] {
+    allTasks().compactMap { task -> [String: Any]? in
+      guard let d = parseDownload(task), task.state == .running || task.state == .suspended else { return nil }
+      return ["fileId": d.fileId, "state": task.countOfBytesReceived > 0 ? "running" : "queued", "bytesWritten": task.countOfBytesReceived]
+    }
+  }
+
+  /// iOS deletes `location` when this returns, so the file must be moved into place here.
+  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    guard let d = parseDownload(downloadTask) else { return }
+    let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+    guard (200..<300).contains(status) else {
+      downloadErrors[downloadTask.taskIdentifier] = (status == 403 ? "url-rejected" : "http", status)
+      return
+    }
+    do {
+      let fm = FileManager.default
+      try fm.createDirectory(at: d.dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if fm.fileExists(atPath: d.dest.path) { try fm.removeItem(at: d.dest) }
+      try fm.moveItem(at: location, to: d.dest)
+      let size = ((try? fm.attributesOfItem(atPath: d.dest.path))?[.size] as? NSNumber)?.int64Value ?? 0
+      finishedDownloads[downloadTask.taskIdentifier] = size
+    } catch {
+      downloadErrors[downloadTask.taskIdentifier] = ("file", nil)
+    }
+  }
+
+  private func completeDownload(_ task: URLSessionTask, _ d: (fileId: String, dest: URL), _ error: Error?) {
+    defer {
+      finishedDownloads.removeValue(forKey: task.taskIdentifier)
+      downloadErrors.removeValue(forKey: task.taskIdentifier)
+    }
+    if let error = error as NSError? {
+      if error.code == NSURLErrorCancelled { return }
+      downloadListener?("onDownloadFailed", ["fileId": d.fileId, "error": ["kind": "network", "message": error.localizedDescription]])
+    } else if let size = finishedDownloads[task.taskIdentifier] {
+      downloadListener?("onDownloadCompleted", ["fileId": d.fileId, "sizeBytes": size])
+    } else {
+      let (kind, status) = downloadErrors[task.taskIdentifier] ?? ("http", nil)
+      var err: [String: Any] = ["kind": kind, "message": status.map { "S3 returned HTTP \($0)" } ?? "Could not save the file"]
+      if let status { err["status"] = status }
+      downloadListener?("onDownloadFailed", ["fileId": d.fileId, "error": err])
+    }
+  }
+
   // MARK: - URLSession delegate
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    if let d = parseDownload(task) { return completeDownload(task, d, error) }
     guard let (jobId, part) = parse(task) else { return }
     try? FileManager.default.removeItem(at: partsDirectory.appendingPathComponent("\(jobId)-\(part).part"))
 

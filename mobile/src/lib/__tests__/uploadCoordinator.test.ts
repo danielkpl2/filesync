@@ -154,6 +154,7 @@ function file(id: string, sizeBytes = 25, overrides: Partial<LocalFile> = {}): L
     uploadRequested: false,
     deletedAt: null,
     deletionReported: true,
+    downloadPending: false,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,

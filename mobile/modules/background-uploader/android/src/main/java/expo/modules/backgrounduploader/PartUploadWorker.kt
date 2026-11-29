@@ -13,14 +13,9 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -64,11 +59,11 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     var waitingSince: Long? = null
     var delayMs = 5_000L
     while (true) {
-      if (!networkSuitable(allowCellular)) {
+      if (!NetworkGate.isSuitable(applicationContext, allowCellular)) {
         val since = waitingSince ?: System.currentTimeMillis().also { waitingSince = it }
         if (System.currentTimeMillis() - since > MAX_OUTAGE_MS) return@withContext Result.retry()
         promoteToForeground(jobId, title, partNumber, 0, waitingFor = if (allowCellular) "network" else "Wi-Fi")
-        waitForSuitableNetwork(allowCellular, 60_000L)
+        NetworkGate.awaitSuitable(applicationContext, allowCellular, 60_000L)
         continue
       }
       val outcome = attemptUpload(jobId, partNumber, url, fileUri, offset, length, title, ::fail)
@@ -77,41 +72,11 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
       val since = waitingSince ?: System.currentTimeMillis().also { waitingSince = it }
       if (System.currentTimeMillis() - since > MAX_OUTAGE_MS) return@withContext Result.retry()
       promoteToForeground(jobId, title, partNumber, 0, waitingFor = "network")
-      if (networkSuitable(allowCellular)) delay(delayMs) else waitForSuitableNetwork(allowCellular, delayMs)
+      if (NetworkGate.isSuitable(applicationContext, allowCellular)) delay(delayMs) else NetworkGate.awaitSuitable(applicationContext, allowCellular, delayMs)
       delayMs = minOf(delayMs * 2, 60_000L)
     }
     @Suppress("UNREACHABLE_CODE")
     Result.retry()
-  }
-
-  private fun suitable(caps: NetworkCapabilities?, allowCellular: Boolean) =
-    caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-      (allowCellular || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-
-  private fun networkSuitable(allowCellular: Boolean): Boolean {
-    val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return true
-    return suitable(cm.getNetworkCapabilities(cm.activeNetwork), allowCellular)
-  }
-
-  /** Waits until a validated (and, for Wi-Fi only, unmetered) network is available, or the timeout passes. */
-  private suspend fun waitForSuitableNetwork(allowCellular: Boolean, timeoutMs: Long) {
-    val cm = applicationContext.getSystemService(ConnectivityManager::class.java)
-    if (cm == null) {
-      delay(timeoutMs)
-      return
-    }
-    val available = CompletableDeferred<Unit>()
-    val callback = object : ConnectivityManager.NetworkCallback() {
-      override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-        if (suitable(caps, allowCellular)) available.complete(Unit)
-      }
-    }
-    cm.registerDefaultNetworkCallback(callback)
-    try {
-      withTimeoutOrNull(timeoutMs) { available.await() }
-    } finally {
-      cm.unregisterNetworkCallback(callback)
-    }
   }
 
   /** One upload attempt. Returns the worker result, or null after a network error (caller waits and retries). */

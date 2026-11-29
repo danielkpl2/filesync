@@ -163,6 +163,7 @@ function tombstone(id: string): LocalFile {
     uploadRequested: false,
     deletedAt: 5,
     deletionReported: false,
+    downloadPending: false,
     createdAt: 1,
     updatedAt: 1,
   };

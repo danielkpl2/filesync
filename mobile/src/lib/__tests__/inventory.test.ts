@@ -23,6 +23,7 @@ function file(overrides: Partial<LocalFile> = {}): LocalFile {
     uploadRequested: false,
     deletedAt: null,
     deletionReported: true,
+    downloadPending: false,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
@@ -74,6 +75,18 @@ describe("diffInventory", () => {
     const c = diffInventory([file({ deletedAt: 5 })], [scanned()], NOW, newId);
     expect(c.inserted).toEqual([expect.objectContaining({ id: "id-1" })]);
     expect(c.missing).toHaveLength(0);
+  });
+
+  it("adopts a finished download as synced under the cloud ID", () => {
+    const pending = file({ id: "web-1", downloadPending: true, isPresentLocally: false, modifiedAt: null, localStatus: "completed" });
+    const c = diffInventory([pending], [scanned({ modifiedAt: 99 })], NOW, newId);
+    expect(c.inserted).toHaveLength(0);
+    expect(c.changed[0]).toMatchObject({ id: "web-1", downloadPending: false, isPresentLocally: true, localStatus: "completed", modifiedAt: 99 });
+  });
+
+  it("does not report a pending download as missing", () => {
+    const pending = file({ downloadPending: true, isPresentLocally: false });
+    expect(hasChanges(diffInventory([pending], [], NOW, newId))).toBe(false);
   });
 
   it("ignores a missing modification time when comparing", () => {

@@ -1,68 +1,172 @@
-import { NetworkError } from "../api";
-import { DOWNLOAD_SPACE_MARGIN, DownloadError, downloadCloudFile, type DownloadDeps } from "../downloads";
-import type { LocalFile } from "../types";
+import { NetworkError, type BackendFileState } from "../api";
+import { DOWNLOAD_SPACE_MARGIN, DownloadCoordinator, type DownloadCoordinatorDeps } from "../downloads";
+import type { DownloadExecutor, DownloadListener, DownloadTransfer } from "../transfer";
+import type { LocalFile, Settings } from "../types";
 
-function setup(overrides: Partial<DownloadDeps> = {}, live: LocalFile[] = []) {
-  const saved: LocalFile[] = [];
-  const deps: DownloadDeps = {
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const remote = (id: string, overrides: Partial<BackendFileState> = {}): BackendFileState => ({
+  id,
+  filename: `${id}.pdf`,
+  syncStatus: "synced",
+  sizeBytes: 100,
+  jobId: null,
+  uploadedBytes: 100,
+  cloudVerifiedAt: "x",
+  cloudDeletedAt: null,
+  location: "cloud",
+  ...overrides,
+});
+
+class FakeExecutor implements DownloadExecutor {
+  readonly runsInBackground = true;
+  queued: DownloadTransfer[] = [];
+  replaced: string[] = [];
+  listener: DownloadListener | null = null;
+  async enqueueDownload(d: DownloadTransfer, replace = false) {
+    if (replace) this.replaced.push(d.fileId);
+    this.queued = [...this.queued.filter((q) => q.fileId !== d.fileId), d];
+  }
+  async cancelDownload(fileId: string) {
+    this.queued = this.queued.filter((q) => q.fileId !== fileId);
+  }
+  async getDownloads() {
+    return this.queued.map((q) => ({ fileId: q.fileId, state: "queued" as const }));
+  }
+  setDownloadListener(l: DownloadListener | null) {
+    this.listener = l;
+  }
+}
+
+function setup(opts: { remote?: BackendFileState[]; local?: LocalFile[]; settings?: Partial<Settings>; free?: number } = {}) {
+  const rows = new Map((opts.local ?? []).map((f) => [f.id, f]));
+  const executor = new FakeExecutor();
+  const settings: Settings = {
+    deviceId: "dev",
+    deviceName: "d",
+    apiBaseUrl: "x",
+    syncMode: "auto",
+    connectivityPolicy: "wifi-only",
+    syncDirection: "two-way",
+    lastManifestSync: null,
+    ...opts.settings,
+  };
+  const refresh = jest.fn(async () => undefined);
+  const deps: DownloadCoordinatorDeps = {
     api: {
-      downloadUrl: jest.fn(async () => ({
-        fileId: "web-1",
-        url: "https://s3/x",
+      downloadUrl: jest.fn(async (_d: string, id: string) => ({
+        fileId: id,
+        url: `https://s3/${id}?v=${Math.random()}`,
         expiresAt: "",
         sizeBytes: 100,
         etag: null,
-        filename: "notes.pdf",
-        relativePath: "cloud/notes.pdf",
+        filename: `${id}.pdf`,
+        relativePath: `cloud/${id}.pdf`,
       })),
     },
-    files: { live: async () => live, get: async () => null, save: async (f) => void saved.push(f) },
-    deviceId: () => "dev",
-    freeSpace: () => 10 * DOWNLOAD_SPACE_MARGIN,
-    fetchToFile: jest.fn(async () => ({ sizeBytes: 100, modifiedAt: 5 })),
-    now: () => 42,
-    ...overrides,
+    files: {
+      all: async () => [...rows.values()],
+      get: async (id) => rows.get(id) ?? null,
+      save: async (f) => void rows.set(f.id, f),
+      remove: async (id) => void rows.delete(id),
+    },
+    executor,
+    getSettings: () => settings,
+    getNetwork: () => "wifi",
+    freeSpace: () => opts.free ?? 10 * DOWNLOAD_SPACE_MARGIN,
+    fileUri: (p) => `file:///sync/${p}`,
+    remoteFiles: () => opts.remote ?? [],
+    requestRefresh: refresh,
+    onChange: () => undefined,
+    now: () => 1,
   };
-  return { deps, saved };
+  const coordinator = new DownloadCoordinator(deps);
+  coordinator.start();
+  return { coordinator, executor, rows, deps, settings, refresh };
 }
 
-describe("downloadCloudFile", () => {
-  it("downloads into the backend's path and records the file as already synced under the cloud ID", async () => {
-    const { deps, saved } = setup();
-    await downloadCloudFile(deps, { id: "web-1", sizeBytes: 100, filename: "notes.pdf" });
-    expect(deps.fetchToFile).toHaveBeenCalledWith("https://s3/x", "cloud/notes.pdf");
-    expect(saved[0]).toMatchObject({
-      id: "web-1",
-      relativePath: "cloud/notes.pdf",
-      mimeType: "application/pdf",
-      localStatus: "completed",
-      uploadedBytes: 100,
-      isPresentLocally: true,
-      deletedAt: null,
-    });
+describe("DownloadCoordinator", () => {
+  it("writes a pending row under the cloud ID before handing the download to the executor", async () => {
+    const { coordinator, executor, rows } = setup({ remote: [remote("web-1")] });
+    expect(await coordinator.request(["web-1"])).toEqual([]);
+    expect(rows.get("web-1")).toMatchObject({ downloadPending: true, isPresentLocally: false, localStatus: "completed", relativePath: "cloud/web-1.pdf" });
+    expect(executor.queued[0]).toMatchObject({ fileId: "web-1", destUri: "file:///sync/cloud/web-1.pdf", expectedSize: 100, allowCellular: false });
   });
 
-  it("refuses when there isn't enough free space", async () => {
-    const { deps } = setup({ freeSpace: () => 50 });
-    await expect(downloadCloudFile(deps, { id: "web-1", sizeBytes: 100 })).rejects.toThrow(DownloadError);
-    expect(deps.api.downloadUrl).not.toHaveBeenCalled();
+  it("auto-downloads cloud-only files in Auto + two-way, but not files deleted on this device", async () => {
+    const tombstone = { id: "gone", deletedAt: 5, relativePath: "x", downloadPending: false } as LocalFile;
+    const { coordinator, executor } = setup({ remote: [remote("web-1"), remote("gone"), remote("both", { location: "both" })], local: [tombstone] });
+    expect(await coordinator.sweep()).toBe(1);
+    expect(executor.queued.map((q) => q.fileId)).toEqual(["web-1"]);
+  });
+
+  it("does not auto-download in Manual, upload-only, or when the network is blocked", async () => {
+    for (const settings of [{ syncMode: "manual" as const }, { syncDirection: "upload-only" as const }]) {
+      const { coordinator, executor } = setup({ remote: [remote("web-1")], settings });
+      expect(await coordinator.sweep()).toBe(0);
+      expect(executor.queued).toHaveLength(0);
+    }
+    const blocked = setup({ remote: [remote("web-1")] });
+    blocked.deps.getNetwork = () => "cellular";
+    expect(await blocked.coordinator.sweep()).toBe(0);
+  });
+
+  it("checks free space including downloads already pending", async () => {
+    const { coordinator } = setup({ remote: [remote("a"), remote("b")], free: DOWNLOAD_SPACE_MARGIN + 150 });
+    expect(await coordinator.request(["a"])).toEqual([]);
+    expect(await coordinator.request(["b"])).toEqual([expect.stringMatching(/Not enough space/)]);
   });
 
   it("never overwrites a different local file at the same path", async () => {
-    const other = { id: "local-9", relativePath: "cloud/notes.pdf" } as LocalFile;
-    const { deps } = setup({}, [other]);
-    await expect(downloadCloudFile(deps, { id: "web-1", sizeBytes: 100 })).rejects.toThrow(/different file already exists/);
-    expect(deps.fetchToFile).not.toHaveBeenCalled();
+    const other = { id: "local-9", relativePath: "cloud/web-1.pdf", deletedAt: null } as LocalFile;
+    const { coordinator, executor } = setup({ remote: [remote("web-1")], local: [other] });
+    expect(await coordinator.request(["web-1"])).toEqual([expect.stringMatching(/different file already exists/)]);
+    expect(executor.queued).toHaveLength(0);
   });
 
-  it("rejects an incomplete download", async () => {
-    const { deps, saved } = setup({ fetchToFile: jest.fn(async () => ({ sizeBytes: 60, modifiedAt: null })) });
-    await expect(downloadCloudFile(deps, { id: "web-1", sizeBytes: 100 })).rejects.toThrow(/60 of 100/);
-    expect(saved).toHaveLength(0);
+  it("refreshes on completion so the scan adopts the file", async () => {
+    const { coordinator, executor, refresh } = setup({ remote: [remote("web-1")] });
+    await coordinator.request(["web-1"]);
+    executor.listener!.onDownloadCompleted({ fileId: "web-1", sizeBytes: 100 });
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("retries with a fresh URL when S3 rejects it, otherwise drops the pending row and records the error", async () => {
+    const { coordinator, executor, rows } = setup({ remote: [remote("web-1")] });
+    await coordinator.request(["web-1"]);
+    const firstUrl = executor.queued[0].url;
+    executor.listener!.onDownloadFailed({ fileId: "web-1", error: { kind: "url-rejected", message: "expired" } });
+    await flush();
+    expect(executor.queued[0].url).not.toBe(firstUrl);
+
+    executor.listener!.onDownloadFailed({ fileId: "web-1", error: { kind: "http", status: 500, message: "S3 returned HTTP 500" } });
+    await flush();
+    expect(rows.has("web-1")).toBe(false);
+    expect(coordinator.errors.get("web-1")).toBe("S3 returned HTTP 500");
+    // Not retried automatically this session.
+    executor.queued = [];
+    expect(await coordinator.sweep()).toBe(0);
+  });
+
+  it("drops pending rows the executor no longer knows about on startup", async () => {
+    const pending = { id: "web-1", downloadPending: true, deletedAt: null } as LocalFile;
+    const { coordinator, rows } = setup({ local: [pending] });
+    await coordinator.reconcile();
+    expect(rows.has("web-1")).toBe(false);
+  });
+
+  it("re-enqueues queued downloads on foreground takeover", async () => {
+    const { coordinator, executor } = setup({ remote: [remote("web-1")] });
+    await coordinator.request(["web-1"]);
+    await coordinator.takeOver();
+    expect(executor.replaced).toEqual(["web-1"]);
   });
 
   it("explains when the server is unreachable", async () => {
-    const { deps } = setup({ api: { downloadUrl: jest.fn(async () => Promise.reject(new NetworkError("offline"))) } });
-    await expect(downloadCloudFile(deps, { id: "web-1", sizeBytes: 100 })).rejects.toThrow("Cannot reach the server.");
+    const { coordinator, deps } = setup({ remote: [remote("web-1")] });
+    deps.api.downloadUrl = jest.fn(async () => Promise.reject(new NetworkError("offline")));
+    expect(await coordinator.request(["web-1"])).toEqual(["Cannot reach the server."]);
   });
 });

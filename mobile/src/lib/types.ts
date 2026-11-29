@@ -28,6 +28,11 @@ export interface LocalFile {
   deletedAt: number | null;
   /** For tombstones: whether the backend has been told about the deletion. */
   deletionReported: boolean;
+  /**
+   * A download from the cloud is in progress (or queued with the OS). The row carries the cloud file's ID and
+   * path, so when the file appears the scan adopts it as already synced, even if it finished while the app was closed.
+   */
+  downloadPending: boolean;
   createdAt: number;
   updatedAt: number;
 }

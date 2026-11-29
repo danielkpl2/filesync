@@ -1,7 +1,7 @@
 import { isUploadEligible, transferBlock, type NetworkKind } from "./syncPolicy";
 import type { ConnectivityPolicy, LocalFile, SyncDirection, SyncMode } from "./types";
 
-export type DisplayStatus = "synced" | "uploading" | "waiting" | "failed" | "missing";
+export type DisplayStatus = "synced" | "uploading" | "downloading" | "waiting" | "failed" | "missing";
 
 export interface FileStatusView {
   status: DisplayStatus;
@@ -25,6 +25,7 @@ const percent = (f: LocalFile) => (f.sizeBytes > 0 ? Math.min(1, f.uploadedBytes
 
 /** What to show for a file on the sync screen, including why a non-moving file is waiting. */
 export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusView {
+  if (file.downloadPending) return { status: "downloading", label: "↓ Downloading", canUpload: false };
   if (!file.isPresentLocally) return { status: "missing", label: "⚠ Missing on device", canUpload: false };
   if (file.localStatus === "completed") return { status: "synced", label: "✓ Synced", canUpload: false };
   if (file.localStatus === "failed") {
@@ -52,7 +53,7 @@ export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusVie
 }
 
 export function countByStatus(views: FileStatusView[]): Record<DisplayStatus, number> {
-  const counts: Record<DisplayStatus, number> = { synced: 0, uploading: 0, waiting: 0, failed: 0, missing: 0 };
+  const counts: Record<DisplayStatus, number> = { synced: 0, uploading: 0, downloading: 0, waiting: 0, failed: 0, missing: 0 };
   for (const v of views) counts[v.status]++;
   return counts;
 }

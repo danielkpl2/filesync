@@ -57,7 +57,22 @@ export function diffInventory(
         uploadRequested: false,
         deletedAt: null,
         deletionReported: true,
+        downloadPending: false,
         createdAt: now,
+        updatedAt: now,
+      });
+    } else if (file.downloadPending) {
+      // A download finished (possibly while the app wasn't running): adopt the file as synced under the cloud ID.
+      const complete = file.sizeBytes === s.sizeBytes;
+      changes.changed.push({
+        ...file,
+        sizeBytes: s.sizeBytes,
+        modifiedAt: s.modifiedAt,
+        isPresentLocally: true,
+        downloadPending: false,
+        localStatus: complete ? "completed" : "queued",
+        uploadedBytes: complete ? s.sizeBytes : 0,
+        lastError: null,
         updatedAt: now,
       });
     } else if (file.sizeBytes !== s.sizeBytes || (s.modifiedAt !== null && file.modifiedAt !== s.modifiedAt)) {

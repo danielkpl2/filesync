@@ -30,7 +30,31 @@ export interface NativeTask {
   bytesSent?: number;
 }
 
+export interface NativeDownloadInput {
+  fileId: string;
+  url: string;
+  destUri: string;
+  expectedSize: number;
+  allowCellular: boolean;
+}
+
+export interface NativeDownloadEvent {
+  fileId: string;
+  sizeBytes?: number;
+  error?: { kind: string; status?: number; message: string };
+}
+
+export interface NativeDownloadTask {
+  fileId: string;
+  state: "queued" | "running";
+  bytesWritten?: number;
+}
+
 interface BackgroundUploaderNativeModule {
+  enqueueDownload(download: NativeDownloadInput, replace: boolean): Promise<string>;
+  cancelDownload(fileId: string): Promise<void>;
+  getDownloads(): Promise<NativeDownloadTask[]>;
+  addListener(event: "onDownloadCompleted" | "onDownloadFailed", listener: (e: NativeDownloadEvent) => void): EventSubscription;
   executorName: string;
   enqueuePart(part: NativePartInput): Promise<string>;
   cancelJob(jobId: string): Promise<void>;

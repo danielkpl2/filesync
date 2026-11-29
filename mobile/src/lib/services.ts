@@ -5,7 +5,9 @@ import { ApiClient } from "./api";
 import { appVersion, defaultApiUrl, defaultDeviceName } from "./config";
 import { FileRepo, openDb, SettingsRepo } from "./db";
 import { deleteFile } from "./deletion";
-import { deleteManagedFile, managedFileUri, readFileRange, scanManagedFiles } from "./fileStore";
+import { JsDownloadExecutor, NativeDownloadExecutor, type NativeDownloadPort } from "./downloadExecutors";
+import { availableDiskSpace, downloadUriToFile , deleteManagedFile, managedFileUri, readFileRange, scanManagedFiles } from "./fileStore";
+import { DownloadCoordinator } from "./downloads";
 import { JsTransferExecutor } from "./jsTransferExecutor";
 import { NativeTransferExecutor, type BackgroundUploaderPort } from "./nativeTransferExecutor";
 import { secureCredentialStore } from "./secureCredentials";
@@ -21,6 +23,7 @@ export interface Services {
   files: FileRepo;
   settingsRepo: SettingsRepo;
   uploads: UploadCoordinator;
+  downloads: DownloadCoordinator;
   executor: TransferExecutor;
   initialSettings: Settings;
 }
@@ -88,5 +91,20 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
     onChange: hooks.onChange,
     onAuthLost: hooks.onAuthLost,
   });
-  return { api, engine, files, settingsRepo, uploads, executor, initialSettings };
+  const downloadExecutor = BackgroundUploader
+    ? new NativeDownloadExecutor(BackgroundUploader as unknown as NativeDownloadPort)
+    : new JsDownloadExecutor(downloadUriToFile);
+  const downloads = new DownloadCoordinator({
+    api,
+    files,
+    executor: downloadExecutor,
+    getSettings: hooks.getSettings,
+    getNetwork: hooks.getNetwork,
+    freeSpace: availableDiskSpace,
+    fileUri: managedFileUri,
+    remoteFiles: () => engine.remoteFiles(),
+    requestRefresh: () => engine.scanAndReport(),
+    onChange: hooks.onChange,
+  });
+  return { api, engine, files, settingsRepo, uploads, downloads, executor, initialSettings };
 }

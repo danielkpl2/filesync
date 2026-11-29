@@ -49,6 +49,9 @@ const MIGRATIONS = [
   ALTER TABLE local_files ADD COLUMN upload_requested INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE local_files ADD COLUMN deletion_reported INTEGER NOT NULL DEFAULT 1;
   `,
+  `
+  ALTER TABLE local_files ADD COLUMN download_pending INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export async function openDb(name = "sync.db"): Promise<Db> {
@@ -102,6 +105,7 @@ interface FileRow {
   upload_requested: number;
   deleted_at: number | null;
   deletion_reported: number;
+  download_pending: number;
   created_at: number;
   updated_at: number;
 }
@@ -123,6 +127,7 @@ const COLUMNS: Record<Exclude<keyof LocalFile, "id">, keyof FileRow> = {
   uploadRequested: "upload_requested",
   deletedAt: "deleted_at",
   deletionReported: "deletion_reported",
+  downloadPending: "download_pending",
   createdAt: "created_at",
   updatedAt: "updated_at",
 };
@@ -146,6 +151,7 @@ const fromRow = (r: FileRow): LocalFile => ({
   uploadRequested: r.upload_requested === 1,
   deletedAt: r.deleted_at,
   deletionReported: r.deletion_reported === 1,
+  downloadPending: r.download_pending === 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -167,6 +173,7 @@ const toParams = (f: LocalFile) => [
   f.uploadRequested ? 1 : 0,
   f.deletedAt,
   f.deletionReported ? 1 : 0,
+  f.downloadPending ? 1 : 0,
   f.createdAt,
   f.updatedAt,
 ];
@@ -174,15 +181,16 @@ const toParams = (f: LocalFile) => [
 const UPSERT = `
   INSERT INTO local_files (id, relative_path, filename, size_bytes, mime_type, modified_at, checksum_sha256,
     is_present_locally, local_status, uploaded_bytes, upload_job_id, last_error, exclude_from_auto_upload,
-    upload_requested, deleted_at, deletion_reported, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    upload_requested, deleted_at, deletion_reported, download_pending, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (id) DO UPDATE SET
     relative_path = excluded.relative_path, filename = excluded.filename, size_bytes = excluded.size_bytes,
     mime_type = excluded.mime_type, modified_at = excluded.modified_at, checksum_sha256 = excluded.checksum_sha256,
     is_present_locally = excluded.is_present_locally, local_status = excluded.local_status,
     uploaded_bytes = excluded.uploaded_bytes, upload_job_id = excluded.upload_job_id, last_error = excluded.last_error,
     exclude_from_auto_upload = excluded.exclude_from_auto_upload, upload_requested = excluded.upload_requested,
-    deleted_at = excluded.deleted_at, deletion_reported = excluded.deletion_reported, updated_at = excluded.updated_at`;
+    deleted_at = excluded.deleted_at, deletion_reported = excluded.deletion_reported, download_pending = excluded.download_pending,
+    updated_at = excluded.updated_at`;
 
 export class FileRepo {
   constructor(private readonly db: Db) {}
@@ -200,6 +208,10 @@ export class FileRepo {
   /** Inserts or replaces a whole row (e.g. a file just downloaded from the cloud). */
   async save(file: LocalFile): Promise<void> {
     await this.db.runAsync(UPSERT, ...toParams(file));
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.db.runAsync("DELETE FROM local_files WHERE id = ?", id);
   }
 
   async get(id: string): Promise<LocalFile | null> {

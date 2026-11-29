@@ -11,6 +11,14 @@ struct PartInput: Record {
   @Field var completion: CompletionInput? = nil
 }
 
+struct DownloadInput: Record {
+  @Field var fileId: String = ""
+  @Field var url: String = ""
+  @Field var destUri: String = ""
+  @Field var expectedSize: Double = -1
+  @Field var allowCellular: Bool = true
+}
+
 struct CompletionInput: Record {
   @Field var url: String = ""
   @Field var token: String = ""
@@ -19,7 +27,7 @@ struct CompletionInput: Record {
 public class BackgroundUploaderModule: Module {
   public func definition() -> ModuleDefinition {
     Name("BackgroundUploader")
-    Events("onPartCompleted", "onPartFailed")
+    Events("onPartCompleted", "onPartFailed", "onDownloadCompleted", "onDownloadFailed")
 
     OnCreate {
       UploadSession.shared.reconnect()
@@ -29,10 +37,25 @@ public class BackgroundUploaderModule: Module {
       UploadSession.shared.listener = { [weak self] result in
         self?.sendEvent(result.ok ? "onPartCompleted" : "onPartFailed", result.dictionary)
       }
+      UploadSession.shared.downloadListener = { [weak self] event, body in self?.sendEvent(event, body) }
     }
 
     OnStopObserving {
       UploadSession.shared.listener = nil
+      UploadSession.shared.downloadListener = nil
+    }
+
+    AsyncFunction("enqueueDownload") { (d: DownloadInput, replace: Bool) throws -> String in
+      try UploadSession.shared.enqueueDownload(fileId: d.fileId, url: d.url, destUri: d.destUri, allowCellular: d.allowCellular, replace: replace)
+      return d.fileId
+    }
+
+    AsyncFunction("cancelDownload") { (fileId: String) in
+      UploadSession.shared.cancelDownload(fileId)
+    }
+
+    AsyncFunction("getDownloads") { () -> [[String: Any]] in
+      UploadSession.shared.downloads()
     }
 
     Constant("executorName") { "URLSession" }

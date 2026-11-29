@@ -5,8 +5,7 @@ import { registerBackgroundSync, unregisterBackgroundSync } from "@/background/s
 import { ApiError, AuthLostError, NetworkError, type BackendFileState } from "@/lib/api";
 import { appVersion, platform } from "@/lib/config";
 import { deleteFile as runDelete, type DeleteTarget } from "@/lib/deletion";
-import { downloadCloudFile } from "@/lib/downloads";
-import { availableDiskSpace, deleteManagedFile, downloadToManaged, generateTestFile, importFiles } from "@/lib/fileStore";
+import { availableDiskSpace, deleteManagedFile, generateTestFile, importFiles } from "@/lib/fileStore";
 import { createServices, type Services } from "@/lib/services";
 import { normalizeApiUrl } from "@/lib/settings";
 import type { ReportResult } from "@/lib/syncEngine";
@@ -68,7 +67,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [cloudOnly, setCloudOnly] = useState<BackendFileState[]>([]);
-  const [downloading, setDownloading] = useState<ReadonlySet<string>>(new Set());
   const [network, setNetwork] = useState<NetworkKind>("none");
   const [upload, setUpload] = useState<UploadStatus | null>(null);
   const [executor, setExecutor] = useState<{ name: string; runsInBackground: boolean } | null>(null);
@@ -135,8 +133,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () =>
       guarded(async (s) => {
         const result = await s.engine.scanAndReport();
-        // The inventory or backend state may have changed what should be uploading.
+        // The inventory or backend state may have changed what should be uploading or downloading.
         await s.uploads.conditionsChanged();
+        await s.downloads.sweep();
         return result;
       }, true),
     [guarded],
@@ -192,6 +191,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (status !== "signed-in") return;
     services.current?.uploads.start();
+    services.current?.downloads.start();
+    void services.current?.downloads.reconcile();
     void registerBackgroundSync().catch((e) => console.warn("Background sync registration failed", e));
     // Android 13+: the foreground-service upload notification needs permission to be visible (uploads run either way).
     if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
@@ -208,6 +209,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void services.current?.uploads.resync().then(() => services.current?.uploads.takeOver());
+      void services.current?.downloads.takeOver();
       void refresh();
     });
     return () => {
@@ -267,38 +269,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (fileIds: string[]) => {
       const s = services.current;
       if (!s) return [];
-      const errors: string[] = [];
-      for (const id of fileIds) {
-        const ref = s.engine.remoteFiles().find((r) => r.id === id);
-        if (!ref) continue;
-        setDownloading((prev) => new Set(prev).add(id));
-        try {
-          await downloadCloudFile(
-            {
-              api: s.api,
-              files: s.files,
-              deviceId: () => settingsRef.current!.deviceId,
-              freeSpace: availableDiskSpace,
-              fetchToFile: downloadToManaged,
-            },
-            { id, sizeBytes: ref.sizeBytes, filename: ref.filename },
-          );
-        } catch (e) {
-          errors.push(e instanceof Error ? e.message : String(e));
-        } finally {
-          setDownloading((prev) => {
-            const next = new Set(prev);
-            next.delete(id);
-            return next;
-          });
-        }
-      }
-      // Report the new files so the backend sees them on the device (same IDs, already synced).
-      await refresh();
+      const errors = await s.downloads.request(fileIds);
+      await reloadFiles();
       return errors;
     },
-    [refresh],
+    [reloadFiles],
   );
+
+  const downloading = useMemo<ReadonlySet<string>>(() => new Set(files.filter((f) => f.downloadPending).map((f) => f.id)), [files]);
 
   /** Deletes a file that exists only in this device's cloud area. */
   const deleteCloudOnly = useCallback(
@@ -375,8 +353,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await reloadFiles();
         void s.uploads.conditionsChanged();
       }
+      // Re-sync so the list shows where everything is now (e.g. a file deleted on the device only becomes cloud-only).
+      await refresh();
     },
-    [reloadFiles],
+    [reloadFiles, refresh],
   );
 
   const value = useMemo<AppContextValue>(

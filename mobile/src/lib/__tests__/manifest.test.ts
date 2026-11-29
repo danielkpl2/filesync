@@ -21,6 +21,7 @@ function files(n: number, overrides: Partial<LocalFile> = {}): LocalFile[] {
     uploadRequested: false,
     deletedAt: null,
     deletionReported: true,
+    downloadPending: false,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,

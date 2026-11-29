@@ -71,3 +71,35 @@ export interface TransferExecutor {
   getTasks(): Promise<TransferTaskInfo[]>;
   setListener(listener: TransferListener | null): void;
 }
+
+// ---- Downloads (design spec 20.0, phase 2c) ----
+
+export interface DownloadTransfer {
+  fileId: string;
+  /** Presigned S3 GET URL. */
+  url: string;
+  /** Final location in the sync folder; the file only appears there once complete. */
+  destUri: string;
+  expectedSize: number;
+  allowCellular: boolean;
+}
+
+export interface DownloadListener {
+  onDownloadCompleted(event: { fileId: string; sizeBytes: number }): void;
+  onDownloadFailed(event: { fileId: string; error: PartFailure }): void;
+}
+
+export interface DownloadTaskInfo {
+  fileId: string;
+  state: "queued" | "running";
+  bytesWritten?: number;
+}
+
+export interface DownloadExecutor {
+  readonly runsInBackground: boolean;
+  /** Queues a download. An existing one for the file is kept unless `replace` (fresh URL / foreground takeover). */
+  enqueueDownload(download: DownloadTransfer, replace?: boolean): Promise<void>;
+  cancelDownload(fileId: string): Promise<void>;
+  getDownloads(): Promise<DownloadTaskInfo[]>;
+  setDownloadListener(listener: DownloadListener | null): void;
+}

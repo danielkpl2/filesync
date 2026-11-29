@@ -119,6 +119,19 @@ export function readFileRange(fileUri: string, offset: number, length: number): 
   }
 }
 
+/** JS download fallback (tests/Expo Go): fetches to staging, then moves to `destUri` once complete. */
+export async function downloadUriToFile(url: string, destUri: string): Promise<{ sizeBytes: number }> {
+  const staging = new Directory(Paths.cache, "downloads");
+  if (!staging.exists) staging.create({ intermediates: true });
+  const tmp = new File(staging, `${Date.now()}-${Math.random().toString(36).slice(2)}.download`);
+  await File.downloadFileAsync(url, tmp);
+  const dest = new File(destUri);
+  if (!dest.parentDirectory.exists) dest.parentDirectory.create({ intermediates: true });
+  if (dest.exists) dest.delete();
+  tmp.move(dest);
+  return { sizeBytes: dest.size };
+}
+
 /**
  * Downloads a URL into the managed directory at `relativePath` (phase 2b, foreground JS transfer). The file is
  * fetched to a staging file first and only moved into place once complete, so a partial download never appears
