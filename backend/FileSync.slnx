@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="FileSync.Api.Tests/FileSync.Api.Tests.csproj" />
+  <Project Path="FileSync.Api/FileSync.Api.csproj" />
+</Solution>

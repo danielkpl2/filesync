@@ -3,6 +3,17 @@
 .env.*
 !.env.example
 
+# Build output
+bin/
+obj/
+node_modules/
+dist/
+backend/FileSync.Api/wwwroot/
+*.tsbuildinfo
+coverage/
+test-results/
+playwright-report/
+
 # Local data
 backend/data/
 *.db

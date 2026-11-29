@@ -1,0 +1,68 @@
+using System.Security.Claims;
+using FileSync.Api.Auth;
+using FileSync.Api.Common;
+using FileSync.Api.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace FileSync.Api.Devices;
+
+public static class DeviceEndpoints
+{
+    public static void MapDeviceEndpoints(this IEndpointRouteBuilder app)
+    {
+        var devices = app.MapGroup("/api/devices");
+
+        devices.MapGet("/", (DeviceQueries q, CancellationToken ct) => q.GetDevicesAsync(null, ct))
+            .RequireAuthorization(AuthSetup.DashboardPolicy);
+
+        devices.MapGet("/{deviceId}", async (string deviceId, ClaimsPrincipal user, DeviceQueries q, CancellationToken ct) =>
+        {
+            user.EnsureCanAccessDevice(deviceId);
+            return (await q.GetDevicesAsync(deviceId, ct)).FirstOrDefault() ?? throw ApiException.NotFound("Device not found");
+        });
+
+        devices.MapGet("/{deviceId}/files", async (string deviceId, ClaimsPrincipal user, DeviceQueries q, CancellationToken ct) =>
+        {
+            user.EnsureCanAccessDevice(deviceId);
+            return await q.GetFilesAsync(deviceId, ct);
+        });
+
+        // Backend view of the device's files (cloud verification, active jobs) for the app to reconcile against.
+        devices.MapGet("/{deviceId}/sync-state", async (string deviceId, ClaimsPrincipal user, DeviceQueries q, TimeProvider time, CancellationToken ct) =>
+        {
+            user.EnsureCanAccessDevice(deviceId);
+            return new { deviceId, serverTime = time.GetUtcNow().UtcDateTime, files = await q.GetFilesAsync(deviceId, ct) };
+        });
+
+        devices.MapPost("/{deviceId}/heartbeat", async (string deviceId, HeartbeatRequest req, ClaimsPrincipal user, AppDbContext db, TimeProvider time, CancellationToken ct) =>
+        {
+            user.EnsureIsDevice(deviceId);
+            var device = await db.Devices.FirstAsync(d => d.Id == deviceId, ct);
+            if (req.SyncMode is not null) device.SyncMode = ManifestService.Validated(req.SyncMode, SyncModes.All, "syncMode");
+            if (req.ConnectivityPolicy is not null)
+                device.ConnectivityPolicy = ManifestService.Validated(req.ConnectivityPolicy, ConnectivityPolicies.All, "connectivityPolicy");
+            if (!string.IsNullOrWhiteSpace(req.AppVersion)) device.AppVersion = req.AppVersion.Trim()[..Math.Min(50, req.AppVersion.Trim().Length)];
+            device.LastSeenAt = time.GetUtcNow().UtcDateTime;
+            await db.SaveChangesAsync(ct);
+            return new { serverTime = device.LastSeenAt };
+        }).RequireAuthorization(AuthSetup.DevicePolicy);
+
+        devices.MapPut("/{deviceId}/manifest", async (string deviceId, ManifestRequest req, ClaimsPrincipal user, ManifestService manifests, CancellationToken ct) =>
+        {
+            user.EnsureIsDevice(deviceId);
+            return await manifests.ApplyAsync(deviceId, req, ct);
+        }).RequireAuthorization(AuthSetup.DevicePolicy);
+
+        devices.MapPost("/{deviceId}/revoke", async (string deviceId, AppDbContext db, TimeProvider time, CancellationToken ct) =>
+        {
+            var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId, ct) ?? throw ApiException.NotFound("Device not found");
+            device.RevokedAt = time.GetUtcNow().UtcDateTime;
+            device.DeviceTokenHash = "";
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        }).RequireAuthorization(AuthSetup.DashboardPolicy);
+
+        app.MapGet("/api/dashboard/summary", (DeviceQueries q, CancellationToken ct) => q.GetSummaryAsync(ct))
+            .RequireAuthorization(AuthSetup.DashboardPolicy);
+    }
+}

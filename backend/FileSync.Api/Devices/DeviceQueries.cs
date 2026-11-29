@@ -1,0 +1,82 @@
+using FileSync.Api.Common;
+using FileSync.Api.Config;
+using FileSync.Api.Data;
+using FileSync.Api.Uploads;
+using Microsoft.EntityFrameworkCore;
+
+namespace FileSync.Api.Devices;
+
+/// <summary>Read-side queries combining device-reported state with backend-verified cloud state.</summary>
+public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvider time)
+{
+    public static string DeriveSyncStatus(DeviceFile file, UploadJob? latestJob)
+    {
+        if (file.CloudVerifiedAt is not null && file.CloudDeletedAt is null) return SyncStatuses.Synced;
+        if (latestJob is not null && JobStatuses.IsActive(latestJob.Status)) return SyncStatuses.Uploading;
+        if (latestJob?.Status == JobStatuses.Failed || file.DeviceStatus == "failed") return SyncStatuses.Failed;
+        return SyncStatuses.Waiting;
+    }
+
+    public bool IsStale(Device d) =>
+        d.LastSeenAt < time.GetUtcNow().UtcDateTime.AddMinutes(-options.StaleDeviceMinutes);
+
+    public async Task<List<DeviceFileDto>> GetFilesAsync(string deviceId, CancellationToken ct)
+    {
+        var files = await db.DeviceFiles.AsNoTracking()
+            .Where(f => f.DeviceId == deviceId && f.DeletedOnDeviceAt == null)
+            .OrderBy(f => f.RelativePath)
+            .ToListAsync(ct);
+        var jobs = await LatestJobsAsync(deviceId, ct);
+        return files.Select(f => ToDto(f, jobs.GetValueOrDefault(f.Id))).ToList();
+    }
+
+    public async Task<List<DeviceSummaryDto>> GetDevicesAsync(string? deviceId, CancellationToken ct)
+    {
+        var devices = await db.Devices.AsNoTracking()
+            .Where(d => deviceId == null || d.Id == deviceId)
+            .OrderBy(d => d.Name)
+            .ToListAsync(ct);
+
+        var result = new List<DeviceSummaryDto>();
+        foreach (var d in devices)
+        {
+            var counts = Count(await GetFilesAsync(d.Id, ct));
+            result.Add(new DeviceSummaryDto(d.Id, d.Name, d.Platform, d.AppVersion, d.SyncMode, d.ConnectivityPolicy,
+                d.CreatedAt, d.LastSeenAt, d.LastManifestAt, IsStale(d), d.RevokedAt is not null, counts));
+        }
+        return result;
+    }
+
+    public async Task<DashboardSummaryDto> GetSummaryAsync(CancellationToken ct)
+    {
+        var devices = await GetDevicesAsync(null, ct);
+        var activeUploads = await db.UploadJobs.CountAsync(j => j.Status == JobStatuses.Queued || j.Status == JobStatuses.Uploading, ct);
+        var files = new FileCounts(
+            devices.Sum(d => d.Files.Waiting), devices.Sum(d => d.Files.Uploading),
+            devices.Sum(d => d.Files.Synced), devices.Sum(d => d.Files.Failed), devices.Sum(d => d.Files.Total));
+        return new DashboardSummaryDto(devices.Count, devices.Count(d => d.IsStale), files, activeUploads, time.GetUtcNow().UtcDateTime);
+    }
+
+    private async Task<Dictionary<string, UploadJob>> LatestJobsAsync(string deviceId, CancellationToken ct)
+    {
+        var jobs = await db.UploadJobs.AsNoTracking().Where(j => j.DeviceId == deviceId).ToListAsync(ct);
+        return jobs.GroupBy(j => j.DeviceFileId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(j => j.CreatedAt).First());
+    }
+
+    private static DeviceFileDto ToDto(DeviceFile f, UploadJob? job)
+    {
+        var status = DeriveSyncStatus(f, job);
+        var uploaded = status == SyncStatuses.Synced ? f.SizeBytes : job?.UploadedBytes ?? 0;
+        return new DeviceFileDto(f.Id, f.Filename, f.RelativePath, f.SizeBytes, f.MimeType, f.ModifiedAt,
+            f.IsPresentOnDevice, f.DeviceStatus, status, job?.Id, uploaded, UploadPlanning.Progress(uploaded, f.SizeBytes),
+            f.CloudObjectKey, f.CloudVerifiedAt, f.LastReportedAt, job?.LastError ?? f.LastError);
+    }
+
+    private static FileCounts Count(List<DeviceFileDto> files) => new(
+        files.Count(f => f.SyncStatus == SyncStatuses.Waiting),
+        files.Count(f => f.SyncStatus == SyncStatuses.Uploading),
+        files.Count(f => f.SyncStatus == SyncStatuses.Synced),
+        files.Count(f => f.SyncStatus == SyncStatuses.Failed),
+        files.Count);
+}

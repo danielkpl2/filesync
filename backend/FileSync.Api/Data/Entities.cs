@@ -1,0 +1,80 @@
+namespace FileSync.Api.Data;
+
+public class Device
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string AppVersion { get; set; } = "";
+    public string SyncMode { get; set; } = Common.SyncModes.Manual;
+    public string ConnectivityPolicy { get; set; } = Common.ConnectivityPolicies.WifiOnly;
+
+    public DateTime CreatedAt { get; set; }
+    public DateTime LastSeenAt { get; set; }
+    public DateTime? LastManifestAt { get; set; }
+    public string? LastManifestScanId { get; set; }
+
+    public string DeviceTokenHash { get; set; } = "";
+    public DateTime TokenIssuedAt { get; set; }
+    public int TokenGeneration { get; set; }
+    public DateTime? RevokedAt { get; set; }
+
+    public List<DeviceFile> Files { get; set; } = [];
+}
+
+/// <summary>A file reported by a device. File IDs are device-scoped, so the key is (DeviceId, Id).</summary>
+public class DeviceFile
+{
+    public string DeviceId { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string RelativePath { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string MimeType { get; set; } = "";
+    public DateTime? ModifiedAt { get; set; }
+    public string? ChecksumSha256 { get; set; }
+
+    /// <summary>Last state reported by the device, not a live assertion.</summary>
+    public bool IsPresentOnDevice { get; set; }
+    public string DeviceStatus { get; set; } = "";
+    public DateTime LastReportedAt { get; set; }
+    public string? LastSeenScanId { get; set; }
+    public string? LastError { get; set; }
+
+    public string? CloudObjectKey { get; set; }
+    public string? CloudObjectVersionId { get; set; }
+    /// <summary>Set only after the backend verified the object in S3.</summary>
+    public DateTime? CloudVerifiedAt { get; set; }
+
+    public DateTime? DeletedOnDeviceAt { get; set; }
+    public DateTime? CloudDeletedAt { get; set; }
+
+    public Device? Device { get; set; }
+}
+
+public class UploadJob
+{
+    public string Id { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string DeviceFileId { get; set; } = "";
+
+    public string Bucket { get; set; } = "";
+    public string ObjectKey { get; set; } = "";
+
+    public long SizeBytes { get; set; }
+    public string MimeType { get; set; } = "";
+    public string? ChecksumSha256 { get; set; }
+
+    public string Status { get; set; } = Common.JobStatuses.Queued;
+    public string? S3UploadId { get; set; }
+
+    public int? PartSizeBytes { get; set; }
+    public int? PartCount { get; set; }
+    public long UploadedBytes { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
+    public DateTime? LastProgressAt { get; set; }
+    public string? LastError { get; set; }
+}
