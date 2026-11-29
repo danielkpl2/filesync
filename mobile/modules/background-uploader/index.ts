@@ -34,6 +34,7 @@ interface BackgroundUploaderNativeModule {
   executorName: string;
   enqueuePart(part: NativePartInput): Promise<string>;
   cancelJob(jobId: string): Promise<void>;
+  cancelQueued(jobId: string): Promise<number[]>;
   getTasks(): Promise<NativeTask[]>;
   drainResults(): Promise<NativeStoredResult[]>;
   addListener(event: "onPartCompleted" | "onPartFailed", listener: (e: NativePartEvent) => void): EventSubscription;

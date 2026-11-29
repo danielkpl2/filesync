@@ -32,6 +32,7 @@ public sealed class TestApp : WebApplicationFactory<Program>
             ["S3_PREFIX"] = "device-sync/",
             ["DATABASE_PATH"] = Path.Combine(_dir, "sync.db"),
             ["LOGIN_RATE_LIMIT_PER_MINUTE"] = "1000",
+            ["RECONCILE_INTERVAL_SECONDS"] = "0",
         };
         foreach (var (k, v) in overrides ?? []) _settings[k] = v;
     }

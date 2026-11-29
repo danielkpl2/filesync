@@ -193,7 +193,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, UPLOAD_RESYNC_MS);
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
-      void services.current?.uploads.resync();
+      void services.current?.uploads.resync().then(() => services.current?.uploads.takeOver());
       void refresh();
     });
     return () => {

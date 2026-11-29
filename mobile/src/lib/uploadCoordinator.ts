@@ -275,6 +275,24 @@ export class UploadCoordinator implements TransferListener {
     }
   }
 
+  /**
+   * Called when the app comes to the foreground: parts the background executor queued while the app was in the
+   * background (e.g. retries) may be stuck as deferrable jobs. Re-enqueue the not-yet-started ones now, while the OS
+   * allows promoting them (Android: foreground service). Running parts keep going and promote themselves.
+   */
+  async takeOver() {
+    if (!this.deps.executor.cancelQueued) return;
+    if (!this.active) await this.pump();
+    const a = this.active;
+    if (!a || !a.jobId || a.phase !== "uploading") return;
+    try {
+      const parts = await this.deps.executor.cancelQueued(a.jobId);
+      if (parts.length > 0 && this.active === a) await this.enqueue(a, parts, true);
+    } catch (e) {
+      await this.handleError(a, e);
+    }
+  }
+
   /** The Wi-Fi only setting changed: native tasks carry the old network constraint, so re-enqueue everything. */
   async policyChanged() {
     await this.cancelActive();

@@ -82,6 +82,7 @@ class FakeExecutor implements TransferExecutor {
   queued: PartTransfer[] = [];
   cancelled: string[] = [];
   enqueueCount = 0;
+  cancelQueued?: (jobId: string) => Promise<number[]>;
   listener: TransferListener | null = null;
   constructor(public backend: FakeBackend) {}
   enqueuePart = async (p: PartTransfer) => {
@@ -480,6 +481,27 @@ describe("UploadCoordinator", () => {
     await coordinator.resync();
     await flush();
     expect(executor.queued.map((p) => p.partNumber).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("takes over queued background parts when the app comes to the foreground", async () => {
+    const { coordinator, executor } = setup();
+    coordinator.start();
+    await flush();
+    executor.succeed(1);
+    await flush();
+    const cancelledQueued: number[] = [];
+    executor.cancelQueued = async (jobId: string) => {
+      const parts = executor.queued.filter((p) => p.jobId === jobId).map((p) => p.partNumber);
+      cancelledQueued.push(...parts);
+      executor.queued = executor.queued.filter((p) => p.jobId !== jobId);
+      return parts;
+    };
+    const before = executor.enqueueCount;
+    await coordinator.takeOver();
+    await flush();
+    expect(cancelledQueued).toEqual([2, 3]);
+    expect(executor.enqueueCount - before).toBe(2);
+    expect(executor.queued.map((p) => p.partNumber).sort()).toEqual([2, 3]);
   });
 
   it("leaves background-executor tasks queued when the network drops", async () => {

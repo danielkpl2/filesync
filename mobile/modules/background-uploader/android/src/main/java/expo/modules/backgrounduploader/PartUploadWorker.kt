@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -50,16 +51,44 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     val title = Uri.parse(fileUri).lastPathSegment ?: "file"
     promoteToForeground(jobId, title, partNumber, 0)
 
+    // Network errors are retried here, inside the running (foreground) worker, rather than by returning
+    // Result.retry(): a retry scheduled by WorkManager would start while the app is in the background, where
+    // Android 12+ refuses to start a foreground service, and would then be deferred as an ordinary job.
+    val outageStartedAt = System.currentTimeMillis()
+    var delayMs = 5_000L
+    while (true) {
+      val outcome = attemptUpload(jobId, partNumber, url, fileUri, offset, length, title, ::fail)
+      if (outcome != null) return@withContext outcome
+      if (System.currentTimeMillis() - outageStartedAt > MAX_OUTAGE_MS) return@withContext Result.retry()
+      promoteToForeground(jobId, title, partNumber, 0, waiting = true)
+      delay(delayMs)
+      delayMs = minOf(delayMs * 2, 60_000L)
+    }
+    @Suppress("UNREACHABLE_CODE")
+    Result.retry()
+  }
+
+  /** One upload attempt. Returns the worker result, or null after a network error (caller waits and retries). */
+  private suspend fun attemptUpload(
+    jobId: String,
+    partNumber: Int,
+    url: String,
+    fileUri: String,
+    offset: Long,
+    length: Long,
+    title: String,
+    fail: (String, String, Int?) -> Result,
+  ): Result? {
     val file = try {
       val path = Uri.parse(fileUri).path ?: throw IOException("Invalid file URI")
       RandomAccessFile(File(path), "r").also {
         if (it.length() < offset + length) throw IOException("File is shorter than expected (changed or truncated)")
       }
     } catch (e: Exception) {
-      return@withContext fail("file", e.message ?: "Cannot read file")
+      return fail("file", e.message ?: "Cannot read file", null)
     }
 
-    try {
+    return try {
       file.use { raf ->
         raf.seek(offset)
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -111,10 +140,10 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
       // Cancelled by WorkManager (cancelJob, REPLACE, constraints lost): not a failure, report nothing.
       throw e
     } catch (e: SourceFileException) {
-      fail("file", e.message ?: "Cannot read file")
+      fail("file", e.message ?: "Cannot read file", null)
     } catch (e: IOException) {
-      // Network problem: WorkManager retries with backoff once the network constraint is met again.
-      Result.retry()
+      // Network problem: the caller waits (staying in the foreground) and retries.
+      null
     }
   }
 
@@ -123,9 +152,9 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
    * it or cut its network while the app is in the background or the screen is locked. Android 12+ refuses to start a
    * foreground service from the background in some cases; the work then continues as a regular (deferrable) job.
    */
-  private suspend fun promoteToForeground(jobId: String, title: String, partNumber: Int, percent: Int) {
+  private suspend fun promoteToForeground(jobId: String, title: String, partNumber: Int, percent: Int, waiting: Boolean = false) {
     try {
-      setForeground(foregroundInfo(jobId, title, partNumber, percent))
+      setForeground(foregroundInfo(jobId, title, partNumber, percent, waiting))
     } catch (e: CancellationException) {
       throw e
     } catch (_: Exception) {
@@ -133,7 +162,7 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     }
   }
 
-  private fun foregroundInfo(jobId: String, title: String, partNumber: Int, percent: Int): ForegroundInfo {
+  private fun foregroundInfo(jobId: String, title: String, partNumber: Int, percent: Int, waiting: Boolean = false): ForegroundInfo {
     val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL_ID) == null) {
       manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "File uploads", NotificationManager.IMPORTANCE_LOW))
@@ -141,8 +170,8 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.stat_sys_upload)
       .setContentTitle("Uploading $title")
-      .setContentText("Part $partNumber")
-      .setProgress(100, percent, false)
+      .setContentText(if (waiting) "Waiting for network…" else "Part $partNumber")
+      .setProgress(100, percent, waiting)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .build()
@@ -198,5 +227,7 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     const val KEY_LENGTH = "length"
     const val KEY_BYTES_SENT = "bytesSent"
     const val MAX_HTTP_ATTEMPTS = 5
+    // After this long without network the worker hands back to WorkManager (retry when the network returns).
+    const val MAX_OUTAGE_MS = 30 * 60_000L
   }
 }

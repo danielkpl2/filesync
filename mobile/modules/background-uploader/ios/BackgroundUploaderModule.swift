@@ -62,6 +62,11 @@ public class BackgroundUploaderModule: Module {
       UploadSession.shared.cancelJob(jobId)
     }
 
+    // iOS schedules background URLSession tasks itself; nothing to take over.
+    AsyncFunction("cancelQueued") { (_: String) -> [Int] in
+      []
+    }
+
     AsyncFunction("getTasks") { () -> [[String: Any]] in
       UploadSession.shared.tasks()
     }

@@ -90,6 +90,15 @@ class BackgroundUploaderModule : Module() {
       ResultStore.removeJob(context, jobId)
     }
 
+    // Cancels a job's parts that are queued/blocked but not running, returning their part numbers. Called when the
+    // app comes to the foreground so JS can re-enqueue them while Android allows starting a foreground service.
+    AsyncFunction("cancelQueued") { jobId: String ->
+      val queued = workManager.getWorkInfosByTag("job:$jobId").get()
+        .filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
+      queued.forEach { workManager.cancelWorkById(it.id) }
+      queued.mapNotNull { info -> info.tags.firstOrNull { it.startsWith("part:") }?.removePrefix("part:")?.toIntOrNull() }
+    }
+
     AsyncFunction("getTasks") {
       workManager.getWorkInfosByTag(TAG).get()
         .filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.BLOCKED }

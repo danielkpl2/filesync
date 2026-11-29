@@ -7,6 +7,7 @@ export interface BackgroundUploaderPort {
   executorName: string;
   enqueuePart(part: PartTransfer): Promise<string>;
   cancelJob(jobId: string): Promise<void>;
+  cancelQueued(jobId: string): Promise<number[]>;
   getTasks(): Promise<TransferTaskInfo[]>;
   drainResults(): Promise<(NativePartEvent & { ok: boolean })[]>;
   addListener(event: "onPartCompleted" | "onPartFailed", listener: (e: NativePartEvent) => void): EventSubscription;
@@ -30,6 +31,7 @@ export class NativeTransferExecutor implements TransferExecutor {
 
   enqueuePart = async (part: PartTransfer) => ({ taskId: await this.native.enqueuePart(part) });
   cancelJob = (jobId: string) => this.native.cancelJob(jobId);
+  cancelQueued = (jobId: string) => this.native.cancelQueued(jobId);
   getTasks = () => this.native.getTasks();
 
   setListener(listener: TransferListener | null) {

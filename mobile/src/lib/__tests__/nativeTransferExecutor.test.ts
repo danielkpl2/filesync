@@ -7,6 +7,7 @@ function fakeNative(stored: (NativePartEvent & { ok: boolean })[] = []) {
     executorName: "WorkManager",
     enqueuePart: jest.fn(async () => "task-1"),
     cancelJob: jest.fn(async () => undefined),
+    cancelQueued: jest.fn(async () => []),
     getTasks: jest.fn(async () => []),
     drainResults: jest.fn(async () => stored.splice(0)),
     addListener: (event, l) => {

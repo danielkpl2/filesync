@@ -62,6 +62,11 @@ export interface TransferExecutor {
   enqueuePart(part: PartTransfer): Promise<{ taskId: string }>;
   /** Cancels all queued and running parts of a job. No events are emitted for cancelled parts. */
   cancelJob(jobId: string): Promise<void>;
+  /**
+   * Optional: cancels only parts that haven't started, returning their numbers, so they can be re-enqueued while
+   * the app is in the foreground (Android then runs them as a foreground service instead of deferrable jobs).
+   */
+  cancelQueued?(jobId: string): Promise<number[]>;
   /** Outstanding tasks, so a relaunched app can re-attach instead of re-enqueuing. */
   getTasks(): Promise<TransferTaskInfo[]>;
   setListener(listener: TransferListener | null): void;

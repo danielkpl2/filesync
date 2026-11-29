@@ -23,6 +23,7 @@ builder.Services.AddScoped<ManifestService>();
 builder.Services.AddScoped<DeviceQueries>();
 builder.Services.AddScoped<UploadService>();
 builder.Services.AddScoped<FileDeletionService>();
+builder.Services.AddHostedService<UploadReconciler>();
 
 builder.Services.AddFileSyncAuth();
 builder.Services.AddProblemDetails();
