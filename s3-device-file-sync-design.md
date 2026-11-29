@@ -29,6 +29,7 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 <br>• after `simctl terminate` (like a user force-quit) iOS stopped the transfers, as documented in 13.2, and relaunching resumed the same job and completed it.
 <br>**Known gaps:** uploads *started* from the background task can't use the Android foreground service (Android 12+); system-terminated (not force-quit) iOS behaviour and Samsung battery management need real-device testing. |
 | Phase 5 — Dashboard and reconciliation polish | **Done** (2026-11-29) | Dashboard deletion (cloud now; device via a pending request the device picks up from sync-state; both). Cloud-only files stay listed. Per-file "Verify" (HeadObject). Storage page: incomplete multipart uploads with tracked/orphan status and abort, plus lifecycle-rule status. Backend refreshes active uploads from S3 every 10 s. Playwright E2E (4 tests). |
+| Two-way sync (section 20) | Design agreed | Per-device areas; Direction (upload only / download only / two-way) × Trigger (Auto / Manual); conflicts resolved by user choice with a default; deletions always explicit with the existing three choices. Phases 2a–2e in section 20.0. |
 
 Run tests: `cd backend && dotnet test` · `cd backend/web && npm test`. Simulate a device without the app: `backend/scripts/simulate-device.py` (see section 24.2).
 
@@ -1758,6 +1759,72 @@ Files can exist in one of three primary states relative to an individual device:
 3. Synced (both).
 
 Additional states represent active transfers, failures and conflicts.
+
+### 20.0 Decisions (2026-11-29)
+
+> **Status:** Design agreed, not implemented. These decisions take precedence over the rest of section 20 where they differ.
+
+**1. Scope: per device.**
+- Each device syncs with **its own cloud area** (`device-sync/{deviceId}/…`), the key layout already in use. There is no shared library across devices.
+- Other devices' areas are visible in the dashboard but not synced.
+- Each device's sync state is therefore between its local files and its own cloud area.
+
+**2. Direction and trigger are separate settings, per device.**
+
+| Direction | Meaning |
+| --- | --- |
+| Upload only (today) | Device → cloud. Cloud-only files are shown but never downloaded automatically. |
+| Download only | Cloud → device. Local-only files are shown but never uploaded automatically. |
+| Two-way | Both directions. |
+
+| Trigger | Meaning |
+| --- | --- |
+| Auto | The chosen direction(s) run by themselves. Auto + download only/two-way **downloads everything** in the device's cloud area (no selective sync initially). |
+| Manual | Nothing transfers until the user taps Upload / Download / Sync (per file or all). |
+
+- "Sync-all" = two-way + Auto; "sync-to-cloud" = upload only; "sync-to-device" = download only.
+- Wi-Fi only / Wi-Fi + mobile applies to both directions.
+- Disk-space checks apply before downloads, with a safety margin like the test-file generator. When space runs out, downloads pause with "Not enough space" instead of failing repeatedly.
+
+**3. Conflicts: the user chooses, per conflict, with a remembered default.**
+- **Detection:** for every file, the device stores the version it last synced: the S3 version ID, or the ETag plus size, plus the local size and mtime/checksum at that time. A side has changed if it differs from that version. A conflict is both sides changed since the last sync.
+- **Never overwrite silently.** A conflicting file shows "⚠ Conflict" and nothing transfers for it until resolved.
+- **Options:**
+  - keep both: the cloud copy is downloaded as `name (cloud copy).ext`, and the local file uploads as a new version;
+  - keep the device version: upload it, replacing the cloud version;
+  - keep the cloud version: download it, replacing the local copy.
+- **Default:** a device setting "When both changed: Ask (default) / Keep both / Newest wins". Newest wins compares modification times, and its choice is logged so it can be reviewed.
+- **Safety net:** enable S3 versioning on the bucket, so replaced cloud versions stay recoverable (with a lifecycle rule to expire non-current versions).
+
+**4. Deletion: always explicit, same three choices as today.**
+- A deletion is never inferred from a missing file in a manifest, and never propagated automatically.
+- Deleting asks, as now: **delete from device / delete from cloud / delete everywhere**. This applies in the app and the dashboard, whatever the sync direction.
+- In download-only or two-way mode, a file deleted on the device only becomes **cloud-only** and is *not* re-downloaded automatically, the mirror image of today's "removed from cloud" exclusion. A file deleted in the cloud only stays on the device as **device-only** and is not re-uploaded automatically, as today.
+- A file missing locally without an explicit deletion (e.g. removed by another app) is reported as missing and shown as "Missing on device". It is re-downloaded only in Auto with download only or two-way, after a complete scan.
+
+**5. Transfers: downloads mirror uploads.**
+- Downloads use presigned GET URLs issued by the backend.
+- Large files download with `Range` requests in chunks, written to a temporary file, then verified (size and ETag/checksum) and moved into place.
+- The native executors gain a download operation with the same background behaviour: Android WorkManager in a dataSync foreground service with the hand-off on app open (section 13.1), iOS background `URLSession` download tasks.
+- Resume after interruption continues from the last verified chunk.
+
+**6. Phases**
+
+- **2a. Cloud inventory and states:**
+  - a `CloudObject` table populated from upload completions and periodic `ListObjectsV2` of each device's prefix;
+  - per-device file states (device only, cloud only, synced, newer on device, newer in cloud, conflict, uploading, downloading, failed) in the app and dashboard;
+  - the Direction setting, defaulting to upload only so nothing changes for existing devices.
+- **2b. Manual downloads:** per file and "Download all", presigned GETs, chunked and resumable, through the native executors with background support.
+- **2c. Auto download:** download only and two-way + Auto download everything missing locally, with the disk-space checks.
+- **2d. Changes and conflicts:**
+  - last-synced version tracking;
+  - re-upload of locally modified files and re-download of cloud-modified files;
+  - conflict detection and resolution (Ask / Keep both / Newest wins);
+  - S3 versioning.
+- **2e. Tests:**
+  - unit tests for state derivation and conflict rules;
+  - integration tests for download URLs and cloud inventory;
+  - emulator/simulator end-to-end tests for background downloads and conflicts.
 
 ### 20.1 File states and visual representation
 
