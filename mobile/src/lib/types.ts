@@ -1,0 +1,39 @@
+export type SyncMode = "auto" | "manual";
+export type ConnectivityPolicy = "wifi-only" | "wifi-and-cellular";
+
+/** Local sync state of a file, also reported to the backend in the manifest. */
+export type LocalStatus = "queued" | "uploading" | "completed" | "failed";
+
+export interface LocalFile {
+  id: string;
+  relativePath: string;
+  filename: string;
+  sizeBytes: number;
+  mimeType: string;
+  /** Milliseconds since epoch, or null if unknown. */
+  modifiedAt: number | null;
+  checksumSha256: string | null;
+  isPresentLocally: boolean;
+  localStatus: LocalStatus;
+  uploadedBytes: number;
+  uploadJobId: string | null;
+  lastError: string | null;
+  /** Set after a cloud deletion so Auto mode does not re-upload (section 17). */
+  excludeFromAutoUpload: boolean;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Settings {
+  deviceId: string;
+  deviceName: string;
+  apiBaseUrl: string;
+  syncMode: SyncMode;
+  connectivityPolicy: ConnectivityPolicy;
+  /** Milliseconds since epoch of the last successful complete manifest report. */
+  lastManifestSync: number | null;
+}
+
+export const SYNC_MODES: readonly SyncMode[] = ["auto", "manual"];
+export const CONNECTIVITY_POLICIES: readonly ConnectivityPolicy[] = ["wifi-only", "wifi-and-cellular"];

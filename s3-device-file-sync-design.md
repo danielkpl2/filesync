@@ -15,7 +15,7 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 | Phase | Status | Notes |
 | --- | --- | --- |
 | Phase 1 — Backend foundation | **Done** (2026-11-29) | API, auth, inventory, multipart uploads, dashboard (login, devices, device files), 71 backend + 19 dashboard tests; verified end-to-end against the real S3 bucket. |
-| Phase 2 — Mobile app foundation | Not started | |
+| Phase 2 — Mobile app foundation | **Done** (2026-11-29) | Expo SDK 54 app (`mobile/`): login, device registration, SQLite inventory, Auto/Manual + connectivity settings, manifest reporting, test-file generation/import; 48 Jest tests; verified on Android 16 emulator and iOS 18.3 simulator against the local backend. |
 | Phase 3 — Foreground multipart uploads | Not started | Backend side of the upload flow is already done in Phase 1. |
 | Phase 4 — Background uploads | Not started | |
 | Phase 5 — Dashboard and reconciliation polish | Partly done early | Device detail page, status filters, progress, stale indicators and device revocation already exist. |
@@ -266,6 +266,19 @@ For the initial demo, a single shared password is sufficient. Multi-user authent
 
 ## 4. Mobile application
 
+> **Status: Foundation implemented in Phase 2** (`mobile/`).
+> - **SDK choice:** Expo **SDK 54** (React Native 0.81, React 19.1). SDK 55+ needs Xcode 26.2+ (SDK 56–58 need 26.4+, which requires macOS Tahoe), and this Mac stays on macOS 15.3 / Xcode 16.2. SDK 54 is the newest that builds with Xcode 16. It is past Expo's maintenance window, so plan an SDK upgrade together with a macOS/Xcode upgrade.
+> - **Structure:** Expo Router with routes in `src/app/` (`login`, `index` = sync screen, `settings`), protected by `Stack.Protected` so nothing is reachable before login. Logic lives in `src/lib/`:
+>   - `api.ts`: device login, single-flight token refresh, retry after 401;
+>   - `db.ts`: SQLite migrations and repositories;
+>   - `inventory.ts`: filesystem/DB reconciliation;
+>   - `manifest.ts`: batching;
+>   - `syncPolicy.ts`: network and connectivity rules;
+>   - `syncEngine.ts`: serialised scan and report;
+>   - `fileStore.ts`: managed directory, test files, import.
+> - **Modules:** `expo-sqlite`, `expo-secure-store` (device token stored `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` so background code can read it later), `expo-file-system` (new `File`/`Directory` API), `expo-network`, `expo-crypto`, `expo-device`, `expo-application`, `expo-document-picker`, `expo-build-properties`, `expo-dev-client`.
+> - **Defaults:** new installs default to **Manual + Wi-Fi only**. Plain HTTP is allowed only in non-production builds (`APP_VARIANT` ≠ `production`, configured in `app.config.ts`).
+
 ### Technology
 
 - React Native.
@@ -452,6 +465,16 @@ iOS ultimately controls background scheduling, so transfers may be deferred even
 The app should accurately represent this behaviour.
 
 ## 7. Local file inventory and SQLite
+
+> **Status: Implemented in Phase 2** (`mobile/src/lib/db.ts`, `inventory.ts`, `fileStore.ts`).
+> - **Managed directory:** `<documents>/sync-files/` with `test-files/` and `imported/` subfolders.
+> - **Tables:** `settings` (key/value), `local_files` and `transfer_tasks` (created now, used from Phase 3), with schema versions tracked in `PRAGMA user_version`.
+> - **Columns added to `local_files`:** `last_error`, `exclude_from_auto_upload`, `deleted_at` (tombstone) and `created_at`.
+> - **Reconciliation:**
+>   - files are matched by relative path;
+>   - new files get a UUID and status `queued`;
+>   - a changed size or modification time re-queues the file under the same ID;
+>   - files gone from disk are kept but marked `is_present_locally = 0`.
 
 The mobile app must maintain its own SQLite database.
 
@@ -1417,6 +1440,8 @@ This section covers explicit, user-initiated deletion only. Automatic deletion p
 
 ## 18. Test data generation
 
+> **Status: In-app generator implemented in Phase 2.** The sync screen offers the six kinds in the table below (1.5 MB, 12 MB, 20 MB, 64 MB, 200 MB, 32 MB). It names them `<stem>-NN.<ext>` and writes pseudo-random bytes in 1 MiB chunks to a staging folder, then moves the file into `sync-files/test-files/` so a half-written file is never inventoried. Contents are random data with media extensions, not playable media; real media can be added with **Import** (document picker). Generation refuses to run with less than the file size plus 200 MB free. Measured on the Android emulator: 200 MB in about 15 s. FFmpeg-generated real videos remain optional.
+
 The app should include a development-only option to generate test files.
 
 The goal is to exercise different file sizes and upload scenarios.
@@ -1507,27 +1532,33 @@ Build the application in stages.
 
 ### Phase 2 — Mobile app foundation
 
-- Create Expo application.
-- Implement login.
-- Register device.
-- Implement local SQLite.
-- Implement local file inventory.
-- Implement Auto / Manual controls.
-- Implement Wi-Fi-only / Wi-Fi-and-mobile-data setting.
-- Implement manifest reporting.
-- Implement file listing UI.
-- Implement test-file generation/import.
-- Set up Jest (`jest-expo`) with unit tests for settings, local inventory and API token refresh.
+> **Status: Done (2026-11-29).** Development builds were built locally and run on the `Pixel_8_API_36` emulator (Android 16) and the iPhone 16 Pro simulator (iOS 18.3, Xcode 16.2).
+> - Verified end to end: login with the shared password; device registration; generating 12 MB and 200 MB test files (200 MB takes about 15 s); inventory shown in the app and received by the backend as "waiting".
+> - Mode and connectivity changes are reported via heartbeat and survive an app restart. The device stays signed in across restarts through its device token.
+> - A file deleted on disk is marked "Missing on device" and absent in the backend after the next complete scan.
+> - Sign-out revokes the device token on the backend.
+
+- [x] Create Expo application. (Expo SDK 54, Expo Router, dev client; see section 4 for why SDK 54)
+- [x] Implement login. (server URL + password; device token in secure storage)
+- [x] Register device. (via `POST /api/auth/device-login`; stable UUID device ID)
+- [x] Implement local SQLite. (`expo-sqlite`, versioned migrations)
+- [x] Implement local file inventory. (full scan of the managed directory, diffed against SQLite)
+- [x] Implement Auto / Manual controls.
+- [x] Implement Wi-Fi-only / Wi-Fi-and-mobile-data setting.
+- [x] Implement manifest reporting. (on login, launch, foregrounding, every 60 s while active, after generate/import, pull to refresh)
+- [x] Implement file listing UI.
+- [x] Implement test-file generation/import.
+- [x] Set up Jest (`jest-expo`) with unit tests for settings, local inventory and API token refresh.
 
 **Acceptance criteria:**
 
-- App authenticates.
-- App registers a device.
-- App generates test files.
-- Files appear in local SQLite.
-- Backend receives file inventory.
-- Dashboard shows device files, including files not yet uploaded.
-- Auto and Manual settings are persisted and reported.
+- [x] App authenticates.
+- [x] App registers a device.
+- [x] App generates test files.
+- [x] Files appear in local SQLite.
+- [x] Backend receives file inventory.
+- [x] Dashboard shows device files, including files not yet uploaded.
+- [x] Auto and Manual settings are persisted and reported.
 
 ### Phase 3 — Foreground multipart uploads
 
@@ -1956,7 +1987,7 @@ Many of these scenarios (background execution, force-quit, reboot, OS deferral) 
 
 ### 21.2 Automated tests
 
-> **Status:** Backend unit + integration tests (71) and dashboard component tests (19) were added in Phase 1 and pass without AWS credentials. Not done yet: the optional real-S3 smoke test (to write under `device-sync/_test/`), Playwright E2E (Phase 5), mobile Jest tests (Phase 2) and Maestro flows (Phase 3).
+> **Status:** Backend unit + integration tests (71) and dashboard component tests (19) were added in Phase 1 and pass without AWS credentials. Mobile Jest tests (48) were added in Phase 2. They cover inventory diffing, manifest batching, connectivity policy, settings parsing, test-file naming, API token refresh, revocation and offline handling, and sync engine serialisation. Not done yet: the optional real-S3 smoke test (to write under `device-sync/_test/`), Playwright E2E (Phase 5) and Maestro flows (Phase 3).
 
 The project should include a basic, fast automated test suite. The aim is not full coverage, but to protect the core logic (auth, idempotency, state transitions, deletion rules) and the main happy paths so regressions are caught early. Tests are written alongside each phase, not at the end.
 
@@ -2129,8 +2160,20 @@ The dashboard is built as static files and served by the ASP.NET Core backend fr
 > ```
 >
 > The local database is `backend/data/sync.db` (gitignored). Extra optional settings: `PART_SIZE_BYTES`, `MAX_FILE_SIZE_BYTES` (default 5 GiB), `STALE_DEVICE_MINUTES` (default 15) and `LOGIN_RATE_LIMIT_PER_MINUTE` (default 10).
+>
+> **Mobile (Phase 2):**
+>
+> ```bash
+> emulator -avd Pixel_8_API_36 &                         # Android emulator
+> cd mobile && npx expo run:android                      # build + install the Android dev build (first build ~8 min)
+> cd mobile && npx expo run:ios --device "iPhone 16 Pro" # build + install the iOS dev build
+> cd mobile && npx expo start --dev-client               # Metro bundler for already-installed dev builds
+> cd mobile && npm test && npm run typecheck && npm run lint
+> ```
+>
+> The backend listens on `http://*:5080` (IPv4 and IPv6) in development, because the iOS simulator may resolve `localhost` to `::1`.
 
-- Backend listens on `http://0.0.0.0:5080` (port configurable) using a local `.env`, so emulators and physical devices on the LAN can reach it.
+- Backend listens on `http://*:5080` in development (port configurable) using a local `.env`, so emulators and physical devices on the LAN can reach it.
 - The mobile app's API base URL is configuration, never hard-coded:
 
 | Client | Backend URL |

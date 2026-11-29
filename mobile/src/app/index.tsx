@@ -1,0 +1,188 @@
+import { useNetworkState } from "expo-network";
+import { useMemo, useState } from "react";
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { Button, Card, colors, Segmented, styles as ui } from "@/components/ui";
+import { countByStatus, describeFile, type DisplayStatus } from "@/lib/fileStatus";
+import { connectivityLabel, networkKind, networkLabel } from "@/lib/syncPolicy";
+import { formatBytes, TEST_FILE_KINDS } from "@/lib/testFiles";
+import type { ConnectivityPolicy, SyncMode } from "@/lib/types";
+import { useApp } from "@/state/AppProvider";
+
+const statusColor: Record<DisplayStatus, string> = {
+  synced: colors.success,
+  uploading: colors.primary,
+  waiting: colors.muted,
+  failed: colors.danger,
+  missing: colors.warning,
+};
+
+function formatRelative(ms: number | null): string {
+  if (!ms) return "never";
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return new Date(ms).toLocaleString();
+}
+
+export default function SyncScreen() {
+  const app = useApp();
+  const network = networkKind(useNetworkState());
+  const [refreshing, setRefreshing] = useState(false);
+  const [showGenerator, setShowGenerator] = useState(false);
+  const settings = app.settings!;
+
+  const rows = useMemo(
+    () => app.files.map((file) => ({ file, view: describeFile(file, settings.connectivityPolicy, network) })),
+    [app.files, settings.connectivityPolicy, network],
+  );
+  const counts = countByStatus(rows.map((r) => r.view));
+
+  async function run(action: () => Promise<unknown>) {
+    try {
+      await action();
+    } catch (e) {
+      Alert.alert("Something went wrong", e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function pullToRefresh() {
+    setRefreshing(true);
+    await run(app.refresh);
+    setRefreshing(false);
+  }
+
+  const serverStatus = app.lastReport === null ? "Checking…" : app.lastReport.ok ? "Connected" : `Offline (${app.lastReport.error})`;
+
+  const header = (
+    <View style={{ gap: 12 }}>
+      <Card>
+        <Text style={styles.deviceName}>{settings.deviceName}</Text>
+        <Text style={ui.muted}>
+          Network: {networkLabel[network]} · Server: {serverStatus}
+        </Text>
+        <Text style={ui.muted}>Last inventory report: {formatRelative(settings.lastManifestSync)}</Text>
+      </Card>
+
+      <Card>
+        <Text style={ui.sectionTitle}>Sync mode</Text>
+        <Segmented<SyncMode>
+          label="Sync mode"
+          value={settings.syncMode}
+          onChange={(m) => run(() => app.setSyncMode(m))}
+          options={[
+            { value: "auto", label: "AUTO" },
+            { value: "manual", label: "MANUAL" },
+          ]}
+        />
+        <Text style={ui.sectionTitle}>Connectivity</Text>
+        <Segmented<ConnectivityPolicy>
+          label="Connectivity"
+          value={settings.connectivityPolicy}
+          onChange={(p) => run(() => app.setConnectivityPolicy(p))}
+          options={[
+            { value: "wifi-only", label: connectivityLabel["wifi-only"] },
+            { value: "wifi-and-cellular", label: "Wi-Fi + mobile" },
+          ]}
+        />
+        <Text style={[ui.muted, { fontSize: 12 }]}>Uploading starts in Phase 3; for now files are inventoried and reported to the server.</Text>
+      </Card>
+
+      <Card>
+        <Text style={ui.sectionTitle}>Files</Text>
+        <View style={styles.counts}>
+          <Count label="Synced" value={counts.synced} />
+          <Count label="Uploading" value={counts.uploading} />
+          <Count label="Waiting" value={counts.waiting} />
+          <Count label="Failed" value={counts.failed} />
+          {counts.missing > 0 && <Count label="Missing" value={counts.missing} />}
+        </View>
+        <View style={styles.actions}>
+          <View style={{ flex: 1 }}>
+            <Button title="Generate test file" variant="secondary" disabled={!!app.generating} onPress={() => setShowGenerator((v) => !v)} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Button title="Import" variant="secondary" disabled={!!app.generating} onPress={() => run(app.importFromDevice)} />
+          </View>
+        </View>
+        {app.generating && (
+          <View style={styles.generating}>
+            <ActivityIndicator />
+            <Text>
+              Generating {app.generating.name}… {Math.round(app.generating.progress * 100)}%
+            </Text>
+          </View>
+        )}
+        {showGenerator && !app.generating && (
+          <View style={{ gap: 6 }}>
+            {TEST_FILE_KINDS.map((kind) => (
+              <Pressable
+                key={kind.key}
+                accessibilityRole="button"
+                style={styles.kind}
+                onPress={() => {
+                  setShowGenerator(false);
+                  void run(() => app.generate(kind));
+                }}
+              >
+                <Text style={{ fontWeight: "600" }}>
+                  {kind.label} · {formatBytes(kind.sizeBytes)}
+                </Text>
+                <Text style={ui.muted}>
+                  {kind.stem}-NN.{kind.extension} — {kind.purpose}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </Card>
+    </View>
+  );
+
+  return (
+    <FlatList
+      style={{ backgroundColor: colors.background }}
+      contentContainerStyle={{ padding: 14, gap: 10 }}
+      data={rows}
+      keyExtractor={(r) => r.file.id}
+      ListHeaderComponent={header}
+      ListEmptyComponent={<Text style={[ui.muted, { textAlign: "center", marginTop: 16 }]}>No files yet. Generate a test file or import one.</Text>}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
+      renderItem={({ item: { file, view } }) => (
+        <Card style={{ gap: 4 }}>
+          <Text style={styles.filename}>{file.filename}</Text>
+          <Text style={ui.muted}>
+            {formatBytes(file.sizeBytes)} · {file.relativePath}
+          </Text>
+          <Text style={{ color: statusColor[view.status], fontWeight: "600" }}>{view.label}</Text>
+          {view.progress !== undefined && (
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${Math.round(view.progress * 100)}%` }]} />
+            </View>
+          )}
+        </Card>
+      )}
+    />
+  );
+}
+
+function Count({ label, value }: { label: string; value: number }) {
+  return (
+    <View style={{ alignItems: "center" }}>
+      <Text style={styles.countValue}>{value}</Text>
+      <Text style={[ui.muted, { fontSize: 12 }]}>{label}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  deviceName: { fontSize: 20, fontWeight: "700", color: colors.text },
+  counts: { flexDirection: "row", justifyContent: "space-around" },
+  countValue: { fontSize: 20, fontWeight: "700", color: colors.text },
+  actions: { flexDirection: "row", gap: 10 },
+  generating: { flexDirection: "row", gap: 8, alignItems: "center" },
+  kind: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 10 },
+  filename: { fontSize: 16, fontWeight: "600", color: colors.text },
+  progressTrack: { height: 6, backgroundColor: "#dbeafe", borderRadius: 3, overflow: "hidden" },
+  progressFill: { height: "100%", backgroundColor: colors.primary },
+});
