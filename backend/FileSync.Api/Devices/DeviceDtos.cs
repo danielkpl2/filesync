@@ -1,6 +1,7 @@
+using FileSync.Api.Common;
 namespace FileSync.Api.Devices;
 
-public sealed record HeartbeatRequest(string? SyncMode, string? ConnectivityPolicy, string? AppVersion);
+public sealed record HeartbeatRequest(string? SyncMode, string? ConnectivityPolicy, string? AppVersion, string? SyncDirection = null);
 
 public sealed record ManifestFile(
     string? Id,
@@ -22,7 +23,8 @@ public sealed record ManifestRequest(
     bool IsFinalBatch,
     string? SyncMode,
     string? ConnectivityPolicy,
-    List<ManifestFile>? Files);
+    List<ManifestFile>? Files,
+    string? SyncDirection = null);
 
 public sealed record ManifestResponse(int Received, int MarkedAbsent, DateTime ServerTime);
 
@@ -40,7 +42,8 @@ public sealed record DeviceSummaryDto(
     DateTime? LastManifestAt,
     bool IsStale,
     bool IsRevoked,
-    FileCounts Files);
+    FileCounts Files,
+    string SyncDirection = SyncDirections.UploadOnly);
 
 public sealed record DeviceFileDto(
     string Id,
@@ -60,7 +63,9 @@ public sealed record DeviceFileDto(
     DateTime? CloudDeletedAt,
     DateTime LastReportedAt,
     string? LastError,
-    DateTime? DeleteOnDeviceRequestedAt = null);
+    DateTime? DeleteOnDeviceRequestedAt = null,
+    /// <summary>"device", "cloud" or "both" (see <see cref="FileLocations"/>).</summary>
+    string Location = FileLocations.Device);
 
 public sealed record DashboardSummaryDto(
     int DeviceCount,

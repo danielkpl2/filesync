@@ -8,6 +8,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<Device> Devices => Set<Device>();
     public DbSet<DeviceFile> DeviceFiles => Set<DeviceFile>();
     public DbSet<UploadJob> UploadJobs => Set<UploadJob>();
+    public DbSet<CloudObject> CloudObjects => Set<CloudObject>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -35,6 +36,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 .HasFilter($"\"Status\" IN ('{JobStatuses.Queued}', '{JobStatuses.Uploading}')")
                 .HasDatabaseName("IX_UploadJobs_ActivePerFile");
             e.HasOne<DeviceFile>().WithMany().HasForeignKey(x => new { x.DeviceId, x.DeviceFileId });
+        });
+
+        b.Entity<CloudObject>(e =>
+        {
+            e.HasKey(x => x.Key);
+            e.HasIndex(x => new { x.DeviceId, x.FileId });
         });
     }
 }

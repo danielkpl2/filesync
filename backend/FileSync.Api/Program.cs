@@ -24,6 +24,8 @@ builder.Services.AddScoped<DeviceQueries>();
 builder.Services.AddScoped<UploadService>();
 builder.Services.AddScoped<FileDeletionService>();
 builder.Services.AddHostedService<UploadReconciler>();
+builder.Services.AddScoped<CloudInventory>();
+builder.Services.AddHostedService<CloudInventoryRefresher>();
 
 builder.Services.AddFileSyncAuth();
 builder.Services.AddProblemDetails();

@@ -56,6 +56,8 @@ public sealed class ManifestService(AppDbContext db, TimeProvider time)
         if (req.SyncMode is not null) device.SyncMode = Validated(req.SyncMode, SyncModes.All, "syncMode");
         if (req.ConnectivityPolicy is not null)
             device.ConnectivityPolicy = Validated(req.ConnectivityPolicy, ConnectivityPolicies.All, "connectivityPolicy");
+        if (req.SyncDirection is not null)
+            device.SyncDirection = Validated(req.SyncDirection, SyncDirections.All, "syncDirection");
         device.LastSeenAt = now;
         await db.SaveChangesAsync(ct);
 

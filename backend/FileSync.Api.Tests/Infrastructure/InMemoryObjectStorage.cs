@@ -91,4 +91,10 @@ public sealed class InMemoryObjectStorage : IObjectStorage
             .ToList());
 
     public Task<LifecycleStatus> GetLifecycleStatusAsync(string prefix, CancellationToken ct) => Task.FromResult(Lifecycle);
+
+    public Task<IReadOnlyList<StoredObject>> ListObjectsAsync(string prefix, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<StoredObject>>(Objects
+            .Where(o => o.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(o => new StoredObject(o.Key, o.Value, $"\"etag-{o.Key.GetHashCode():x}\"", DateTime.UtcNow))
+            .ToList());
 }

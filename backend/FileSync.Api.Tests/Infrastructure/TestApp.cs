@@ -33,6 +33,7 @@ public sealed class TestApp : WebApplicationFactory<Program>
             ["DATABASE_PATH"] = Path.Combine(_dir, "sync.db"),
             ["LOGIN_RATE_LIMIT_PER_MINUTE"] = "1000",
             ["RECONCILE_INTERVAL_SECONDS"] = "0",
+            ["CLOUD_INVENTORY_INTERVAL_MINUTES"] = "0",
         };
         foreach (var (k, v) in overrides ?? []) _settings[k] = v;
     }

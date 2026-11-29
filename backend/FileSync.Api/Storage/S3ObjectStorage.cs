@@ -127,6 +127,20 @@ public sealed class S3ObjectStorage : IObjectStorage, IDisposable
     public Task DeleteObjectAsync(string key, CancellationToken ct) =>
         _s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, ct);
 
+    public async Task<IReadOnlyList<StoredObject>> ListObjectsAsync(string prefix, CancellationToken ct)
+    {
+        var result = new List<StoredObject>();
+        var request = new ListObjectsV2Request { BucketName = Bucket, Prefix = prefix };
+        while (true)
+        {
+            var response = await _s3.ListObjectsV2Async(request, ct);
+            result.AddRange((response.S3Objects ?? []).Select(o => new StoredObject(
+                o.Key, o.Size ?? 0, o.ETag, DateTime.SpecifyKind(o.LastModified ?? DateTime.MinValue, DateTimeKind.Utc).ToUniversalTime())));
+            if (response.IsTruncated != true) return result;
+            request.ContinuationToken = response.NextContinuationToken;
+        }
+    }
+
     public async Task<IReadOnlyList<MultipartUploadInfo>> ListMultipartUploadsAsync(string prefix, CancellationToken ct)
     {
         var result = new List<MultipartUploadInfo>();

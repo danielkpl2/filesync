@@ -47,6 +47,13 @@ public static class StorageEndpoints
             return new StorageStatusDto(s3.Bucket, options.S3Prefix, await s3.GetLifecycleStatusAsync(options.S3Prefix, ct), dtos);
         });
 
+        // Re-lists the sync prefix now instead of waiting for the periodic refresh.
+        storage.MapPost("/inventory/refresh", async (CloudInventory inventory, CancellationToken ct) =>
+        {
+            var (upserted, removed) = await inventory.RefreshAsync(ct);
+            return new { upserted, removed };
+        });
+
         // Aborts an incomplete upload no active job is using. Tracked uploads are cancelled via their job instead.
         storage.MapPost("/multipart-uploads/abort", async (AbortOrphanRequest req, IObjectStorage s3, AppOptions options, AppDbContext db, CancellationToken ct) =>
         {

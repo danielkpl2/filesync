@@ -12,6 +12,7 @@ public sealed class FileDeletionService(
     IObjectStorage storage,
     UploadService uploads,
     TimeProvider time,
+    CloudInventory inventory,
     ILogger<FileDeletionService> logger)
 {
     /// <summary>Records that the device deleted its local copy. Idempotent; aborts any active upload.</summary>
@@ -64,6 +65,7 @@ public sealed class FileDeletionService(
             logger.LogInformation("Deleted cloud object for device {DeviceId} file {FileId}", deviceId, fileId);
         }
 
+        await inventory.RemoveAsync(keys, ct);
         file.CloudObjectKey = null;
         file.CloudObjectVersionId = null;
         file.CloudVerifiedAt = null;

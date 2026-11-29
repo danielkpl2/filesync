@@ -8,6 +8,7 @@ public class Device
     public string AppVersion { get; set; } = "";
     public string SyncMode { get; set; } = Common.SyncModes.Manual;
     public string ConnectivityPolicy { get; set; } = Common.ConnectivityPolicies.WifiOnly;
+    public string SyncDirection { get; set; } = Common.SyncDirections.UploadOnly;
 
     public DateTime CreatedAt { get; set; }
     public DateTime LastSeenAt { get; set; }
@@ -82,4 +83,24 @@ public class UploadJob
     public DateTime? CompletedAt { get; set; }
     public DateTime? LastProgressAt { get; set; }
     public string? LastError { get; set; }
+}
+
+/// <summary>
+/// An object in a device's cloud area (design spec 20.0/20.8), independent of what the device reports. Recorded when
+/// uploads complete and refreshed by periodically listing each device's prefix, so objects added another way (e.g.
+/// dashboard uploads) or removed outside the app are reflected.
+/// </summary>
+public class CloudObject
+{
+    public string Key { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    /// <summary>File ID from the key ({prefix}{deviceId}/{fileId}/{filename}); matches DeviceFile.Id when the device uploaded it.</summary>
+    public string FileId { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string? ETag { get; set; }
+    public string? VersionId { get; set; }
+    public DateTime LastModifiedAt { get; set; }
+    /// <summary>Last time a listing (or an upload completion) confirmed the object exists.</summary>
+    public DateTime LastSeenAt { get; set; }
 }

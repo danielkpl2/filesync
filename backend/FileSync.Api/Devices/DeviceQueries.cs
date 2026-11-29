@@ -29,7 +29,32 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
             .OrderBy(f => f.RelativePath)
             .ToListAsync(ct);
         var jobs = await LatestJobsAsync(deviceId, ct);
-        return files.Select(f => ToDto(f, jobs.GetValueOrDefault(f.Id))).ToList();
+        var result = files.Select(f => ToDto(f, jobs.GetValueOrDefault(f.Id))).ToList();
+
+        // Objects in the device's cloud area that the device doesn't know about (e.g. uploaded from the dashboard,
+        // or left over after the device deleted its copy): listed as cloud-only.
+        var known = files.Select(f => f.Id).ToHashSet();
+        var tombstoned = await db.DeviceFiles.AsNoTracking()
+            .Where(f => f.DeviceId == deviceId && f.DeletedOnDeviceAt != null)
+            .Select(f => f.Id)
+            .ToListAsync(ct);
+        var cloudOnly = await db.CloudObjects.AsNoTracking().Where(o => o.DeviceId == deviceId).ToListAsync(ct);
+        result.AddRange(cloudOnly
+            .Where(o => !known.Contains(o.FileId))
+            .Select(o => CloudOnlyDto(o, tombstoned.Contains(o.FileId))));
+        return result.OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToList();
+    }
+
+    private static DeviceFileDto CloudOnlyDto(CloudObject o, bool deletedOnDevice) => new(
+        o.FileId, o.Filename, deletedOnDevice ? o.Filename : $"cloud/{o.Filename}", o.SizeBytes, MimeTypes.Guess(o.Filename), o.LastModifiedAt,
+        false, "cloud-only", SyncStatuses.Synced, null, o.SizeBytes, 1, o.Key, o.LastSeenAt, null, o.LastSeenAt, null,
+        null, FileLocations.Cloud);
+
+    public static string LocationOf(DeviceFile f)
+    {
+        var onDevice = f.IsPresentOnDevice && f.DeletedOnDeviceAt is null;
+        var inCloud = f.CloudVerifiedAt is not null && f.CloudDeletedAt is null;
+        return onDevice && inCloud ? FileLocations.Both : !onDevice && inCloud ? FileLocations.Cloud : FileLocations.Device;
     }
 
     public async Task<List<DeviceSummaryDto>> GetDevicesAsync(string? deviceId, CancellationToken ct)
@@ -44,7 +69,7 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         {
             var counts = Count(await GetFilesAsync(d.Id, ct));
             result.Add(new DeviceSummaryDto(d.Id, d.Name, d.Platform, d.AppVersion, d.SyncMode, d.ConnectivityPolicy,
-                d.CreatedAt, d.LastSeenAt, d.LastManifestAt, IsStale(d), d.RevokedAt is not null, counts));
+                d.CreatedAt, d.LastSeenAt, d.LastManifestAt, IsStale(d), d.RevokedAt is not null, counts, d.SyncDirection));
         }
         return result;
     }
@@ -73,7 +98,7 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         return new DeviceFileDto(f.Id, f.Filename, f.RelativePath, f.SizeBytes, f.MimeType, f.ModifiedAt,
             f.IsPresentOnDevice, f.DeviceStatus, status, job?.Id, uploaded, UploadPlanning.Progress(uploaded, f.SizeBytes),
             f.CloudObjectKey, f.CloudVerifiedAt, f.CloudDeletedAt, f.LastReportedAt, job?.LastError ?? f.LastError,
-            f.DeleteOnDeviceRequestedAt);
+            f.DeleteOnDeviceRequestedAt, LocationOf(f));
     }
 
     private static FileCounts Count(List<DeviceFileDto> files) => new(

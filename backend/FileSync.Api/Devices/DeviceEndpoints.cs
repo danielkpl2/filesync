@@ -42,6 +42,8 @@ public static class DeviceEndpoints
             if (req.SyncMode is not null) device.SyncMode = ManifestService.Validated(req.SyncMode, SyncModes.All, "syncMode");
             if (req.ConnectivityPolicy is not null)
                 device.ConnectivityPolicy = ManifestService.Validated(req.ConnectivityPolicy, ConnectivityPolicies.All, "connectivityPolicy");
+            if (req.SyncDirection is not null)
+                device.SyncDirection = ManifestService.Validated(req.SyncDirection, SyncDirections.All, "syncDirection");
             if (!string.IsNullOrWhiteSpace(req.AppVersion)) device.AppVersion = req.AppVersion.Trim()[..Math.Min(50, req.AppVersion.Trim().Length)];
             device.LastSeenAt = time.GetUtcNow().UtcDateTime;
             await db.SaveChangesAsync(ct);

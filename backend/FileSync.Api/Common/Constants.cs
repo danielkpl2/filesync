@@ -9,6 +9,23 @@ public static class SyncModes
     public static readonly string[] All = [Auto, Manual];
 }
 
+/// <summary>Which way a device syncs with its own cloud area (design spec 20.0).</summary>
+public static class SyncDirections
+{
+    public const string UploadOnly = "upload-only";
+    public const string DownloadOnly = "download-only";
+    public const string TwoWay = "two-way";
+    public static readonly string[] All = [UploadOnly, DownloadOnly, TwoWay];
+}
+
+/// <summary>Where a file currently exists, from the device's point of view.</summary>
+public static class FileLocations
+{
+    public const string Device = "device";
+    public const string Cloud = "cloud";
+    public const string Both = "both";
+}
+
 public static class ConnectivityPolicies
 {
     public const string WifiOnly = "wifi-only";

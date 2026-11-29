@@ -16,6 +16,7 @@ public sealed class UploadService(
     AppOptions options,
     TimeProvider time,
     KeyedLock locks,
+    CloudInventory inventory,
     ILogger<UploadService> logger)
 {
     private DateTime Now => time.GetUtcNow().UtcDateTime;
@@ -251,6 +252,7 @@ public sealed class UploadService(
             file.CloudDeletedAt = null;
             file.LastError = null;
         }
+        await inventory.RecordAsync(job.ObjectKey, head.ContentLength, head.ETag, versionId ?? head.VersionId, ct);
         await db.SaveChangesAsync(ct);
     }
 
