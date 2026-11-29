@@ -32,8 +32,11 @@ public static class UploadEndpoints
             return new { jobId = job.Id, uploadId = job.S3UploadId, partSizeBytes = job.PartSizeBytes, partCount = job.PartCount, objectKey = job.ObjectKey };
         });
 
-        uploads.MapPost("/{jobId}/parts/urls", async (string jobId, PartUrlsRequest? req, ClaimsPrincipal user, UploadService svc, CancellationToken ct) =>
-            svc.GetPartUrls(await Load(jobId, user, svc, ct, deviceOnly: true), req?.PartNumbers));
+        uploads.MapPost("/{jobId}/parts/urls", async (string jobId, PartUrlsRequest? req, ClaimsPrincipal user, UploadService svc, TokenService tokens, CancellationToken ct) =>
+        {
+            var urls = svc.GetPartUrls(await Load(jobId, user, svc, ct, deviceOnly: true), req?.PartNumbers);
+            return urls with { CompletionToken = tokens.CreateCompletionToken(jobId, urls.Parts.Max(p => p.ExpiresAt)) };
+        });
 
         // The client reports a part success; progress is re-derived from S3 rather than trusting the client.
         uploads.MapPost("/{jobId}/parts/{partNumber:int}/ack", async (string jobId, int partNumber, PartAckRequest? _, ClaimsPrincipal user, UploadService svc, CancellationToken ct) =>
@@ -48,6 +51,14 @@ public static class UploadEndpoints
 
         uploads.MapPost("/{jobId}/complete", async (string jobId, ClaimsPrincipal user, UploadService svc, CancellationToken ct) =>
             UploadService.ToDto(await svc.CompleteAsync(await Load(jobId, user, svc, ct, deviceOnly: true), ct)));
+
+        // Used by native background uploaders right after the last part finishes, while the app itself may be frozen.
+        // Authorised by a job-scoped completion token instead of device credentials; S3 is still verified as usual.
+        uploads.MapPost("/{jobId}/complete-with-token", async (string jobId, HttpRequest request, UploadService svc, TokenService tokens, CancellationToken ct) =>
+        {
+            if (!tokens.ValidateCompletionToken(jobId, request.Headers["X-Completion-Token"])) throw ApiException.Unauthorized("Invalid or expired completion token");
+            return UploadService.ToDto(await svc.CompleteAsync(await svc.GetAsync(jobId, ct), ct));
+        }).AllowAnonymous().RequireRateLimiting(AuthSetup.RefreshRateLimit);
 
         uploads.MapPost("/{jobId}/abort", async (string jobId, ClaimsPrincipal user, UploadService svc, CancellationToken ct) =>
             UploadService.ToDto(await svc.AbortAsync(await Load(jobId, user, svc, ct), ct)));

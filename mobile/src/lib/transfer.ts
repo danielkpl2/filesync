@@ -14,6 +14,13 @@ export interface PartTransfer {
   fileUri: string;
   offset: number;
   length: number;
+  /** False under the Wi-Fi only policy: native executors then only run on unmetered networks. */
+  allowCellular: boolean;
+  /**
+   * Lets a native executor complete the upload itself right after its last part finishes (the app may be frozen or
+   * not running then). Job-scoped capability, like the presigned URLs; orchestration still completes as a fallback.
+   */
+  completion?: { url: string; token: string };
 }
 
 export type PartFailureKind =
@@ -42,9 +49,15 @@ export interface TransferTaskInfo {
   jobId: string;
   partNumber: number;
   state: "queued" | "running";
+  /** In-flight bytes, if the executor reports them (best effort, not durable). */
+  bytesSent?: number;
 }
 
 export interface TransferExecutor {
+  /** "JavaScript (foreground only)", "WorkManager" or "URLSession". */
+  readonly name: string;
+  /** Whether transfers continue while the app is backgrounded or not running. */
+  readonly runsInBackground: boolean;
   /** Queues a part; the result is reported through the listener. Re-enqueuing a part replaces any queued copy. */
   enqueuePart(part: PartTransfer): Promise<{ taskId: string }>;
   /** Cancels all queued and running parts of a job. No events are emitted for cancelled parts. */

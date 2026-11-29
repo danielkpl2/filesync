@@ -77,11 +77,15 @@ class FakeBackend {
 }
 
 class FakeExecutor implements TransferExecutor {
+  readonly name = "fake";
+  readonly runsInBackground = true;
   queued: PartTransfer[] = [];
   cancelled: string[] = [];
+  enqueueCount = 0;
   listener: TransferListener | null = null;
-  constructor(private readonly backend: FakeBackend) {}
+  constructor(public backend: FakeBackend) {}
   enqueuePart = async (p: PartTransfer) => {
+    this.enqueueCount++;
     this.queued = [...this.queued.filter((q) => !(q.jobId === p.jobId && q.partNumber === p.partNumber)), p];
     return { taskId: `${p.jobId}:${p.partNumber}` };
   };
@@ -89,7 +93,12 @@ class FakeExecutor implements TransferExecutor {
     this.cancelled.push(jobId);
     this.queued = this.queued.filter((q) => q.jobId !== jobId);
   };
-  getTasks = async () => [];
+  getTasks = async () => this.queued.map((q) => ({ taskId: `${q.jobId}:${q.partNumber}`, jobId: q.jobId, partNumber: q.partNumber, state: "queued" as const }));
+  /** Simulates S3 accepting a part while no listener was attached (app suspended or closed). */
+  succeedSilently(partNumber: number) {
+    const p = this.take(partNumber);
+    this.backend.jobs.get(p.jobId)!.parts.add(partNumber);
+  }
   setListener = (l: TransferListener | null) => void (this.listener = l);
 
   /** Simulates S3 accepting the part. */
@@ -346,7 +355,8 @@ describe("UploadCoordinator", () => {
     executor.listener!.onPartCompleted({ jobId: p3.jobId, partNumber: 3, etag: null });
     await flush();
 
-    expect(backend.calls).toContain("completeUpload");
+    // S3 doesn't have part 3, so the upload is not completed; part 3 is re-sent instead.
+    expect(backend.calls).not.toContain("completeUpload");
     expect(executor.queued.map((p) => p.partNumber)).toEqual([3]);
     await executor.succeedAll();
     expect(files.map.get("a")!.localStatus).toBe("completed");
@@ -407,6 +417,118 @@ describe("UploadCoordinator", () => {
     await coordinator.cancelFile("a");
     expect(executor.cancelled).toEqual(["job-1"]);
     expect(coordinator.status()).toBeNull();
+  });
+
+  it("passes the connectivity policy to the executor", async () => {
+    const { coordinator, executor, settings } = setup();
+    coordinator.start();
+    await flush();
+    expect(executor.queued.every((p) => p.allowCellular === false)).toBe(true);
+
+    settings.connectivityPolicy = "wifi-and-cellular";
+    await coordinator.policyChanged();
+    await flush();
+    expect(executor.cancelled).toContain("job-1");
+    expect(executor.queued).toHaveLength(3);
+    expect(executor.queued.every((p) => p.allowCellular === true)).toBe(true);
+  });
+
+  it("re-attaches to parts the native executor still has queued after a relaunch", async () => {
+    const first = setup();
+    first.coordinator.start();
+    await flush();
+    first.executor.succeed(1);
+    await flush();
+    // App process dies; native tasks for parts 2 and 3 keep running. A new coordinator starts with the same executor.
+    first.executor.listener = null;
+    const second = setup();
+    second.backend.jobs = first.backend.jobs;
+    second.files.map = first.files.map;
+    (second.executor as unknown as { queued: PartTransfer[] }).queued = first.executor.queued;
+    const before = second.executor.enqueueCount;
+    second.coordinator.start();
+    await flush();
+
+    expect(second.executor.enqueueCount).toBe(before);
+    expect(second.coordinator.status()).toEqual({ fileId: "a", phase: "uploading" });
+    second.executor.backend = second.backend;
+    await second.executor.succeedAll();
+    expect(second.files.map.get("a")!.localStatus).toBe("completed");
+  });
+
+  it("resync completes an upload whose part events were missed while suspended", async () => {
+    const { coordinator, executor, files } = setup();
+    coordinator.start();
+    await flush();
+    executor.succeedSilently(1);
+    executor.succeedSilently(2);
+    executor.succeedSilently(3);
+
+    await coordinator.resync();
+    await flush();
+    expect(files.map.get("a")).toMatchObject({ localStatus: "completed", uploadedBytes: 25 });
+  });
+
+  it("resync re-enqueues parts that the executor lost", async () => {
+    const { coordinator, executor } = setup();
+    coordinator.start();
+    await flush();
+    executor.queued = executor.queued.filter((p) => p.partNumber !== 2); // e.g. task cancelled by the OS
+    await coordinator.resync();
+    await flush();
+    expect(executor.queued.map((p) => p.partNumber).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("leaves background-executor tasks running when the API is temporarily unreachable", async () => {
+    const { coordinator, executor, backend, timers } = setup();
+    coordinator.start();
+    await flush();
+    backend.failNext.ackPart = new NetworkError("Request timed out");
+    executor.succeed(1);
+    await flush();
+
+    expect(executor.cancelled).toEqual([]);
+    expect(executor.queued.map((p) => p.partNumber)).toEqual([2, 3]);
+    expect(coordinator.status()).toBeNull();
+    expect(timers).toHaveLength(1);
+  });
+
+  describe("backgroundSweep", () => {
+    it("starts uploads for eligible files without waiting and skips Manual files", async () => {
+      const { coordinator, executor, files, settings } = setup({ files: [file("a"), file("b", 5)] });
+      const summary = await coordinator.backgroundSweep(Date.now() + 10_000);
+      expect(summary).toEqual({ completed: 0, enqueued: 4 });
+      expect(files.map.get("a")!.localStatus).toBe("uploading");
+      expect(new Set(executor.queued.map((p) => p.jobId))).toEqual(new Set(["job-1", "job-2"]));
+      expect(coordinator.status()).toBeNull();
+
+      settings.syncMode = "manual";
+      const manual = setup({ mode: "manual" });
+      expect(await manual.coordinator.backgroundSweep(Date.now() + 10_000)).toEqual({ completed: 0, enqueued: 0 });
+    });
+
+    it("completes uploads whose parts all arrived while the app was closed", async () => {
+      const { coordinator, executor, files } = setup();
+      await coordinator.backgroundSweep(Date.now() + 10_000);
+      for (const n of [1, 2, 3]) executor.succeedSilently(n);
+
+      const summary = await coordinator.backgroundSweep(Date.now() + 10_000);
+      expect(summary.completed).toBe(1);
+      expect(files.map.get("a")).toMatchObject({ localStatus: "completed", uploadedBytes: 25 });
+    });
+
+    it("does not re-enqueue parts that are still queued", async () => {
+      const { coordinator, executor } = setup();
+      await coordinator.backgroundSweep(Date.now() + 10_000);
+      const count = executor.enqueueCount;
+      expect(await coordinator.backgroundSweep(Date.now() + 10_000)).toEqual({ completed: 0, enqueued: 0 });
+      expect(executor.enqueueCount).toBe(count);
+    });
+
+    it("respects the connectivity policy", async () => {
+      const { coordinator } = setup({ network: "cellular" });
+      expect(await coordinator.backgroundSweep(Date.now() + 10_000)).toEqual({ completed: 0, enqueued: 0 });
+    });
   });
 
   it("marks a file failed when it cannot be read", async () => {

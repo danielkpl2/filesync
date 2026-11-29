@@ -46,6 +46,28 @@ public sealed class TokenService(AppOptions options, TimeProvider time)
         return (token, expires);
     }
 
+    /// <summary>
+    /// Capability token allowing only "complete upload job X" until <paramref name="expiresAt"/>. Given to native
+    /// background uploaders (like presigned URLs) so they can finish an upload without holding device credentials.
+    /// </summary>
+    public string CreateCompletionToken(string jobId, DateTime expiresAt)
+    {
+        var expiry = new DateTimeOffset(expiresAt, TimeSpan.Zero).ToUnixTimeSeconds();
+        return $"{expiry}.{CompletionSignature(jobId, expiry)}";
+    }
+
+    public bool ValidateCompletionToken(string jobId, string? token)
+    {
+        var parts = token?.Split('.');
+        if (parts is not { Length: 2 } || !long.TryParse(parts[0], out var expiry)) return false;
+        if (DateTimeOffset.FromUnixTimeSeconds(expiry) < time.GetUtcNow()) return false;
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(parts[1]), Encoding.ASCII.GetBytes(CompletionSignature(jobId, expiry)));
+    }
+
+    private string CompletionSignature(string jobId, long expiry) =>
+        Base64UrlEncoder.Encode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(options.JwtSigningKey), Encoding.UTF8.GetBytes($"complete|{jobId}|{expiry}")));
+
     public static string NewDeviceToken() => Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
 
     public static string HashDeviceToken(string token) =>

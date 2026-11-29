@@ -6,7 +6,8 @@ public sealed record PartUrlsRequest(List<int>? PartNumbers);
 
 public sealed record PartUrl(int PartNumber, string Url, DateTime ExpiresAt);
 
-public sealed record PartUrlsResponse(List<PartUrl> Parts);
+/// <param name="CompletionToken">Lets a native background uploader call complete-with-token once all parts are sent.</param>
+public sealed record PartUrlsResponse(List<PartUrl> Parts, string? CompletionToken = null);
 
 public sealed record PartAckRequest(string? ETag, long? SizeBytes);
 

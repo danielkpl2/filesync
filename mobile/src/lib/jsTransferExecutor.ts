@@ -19,6 +19,8 @@ interface Task extends PartTransfer {
  * app is running. Same interface and event semantics as the Phase 4 native executors.
  */
 export class JsTransferExecutor implements TransferExecutor {
+  readonly name = "JavaScript (foreground only)";
+  readonly runsInBackground = false;
   private tasks: Task[] = [];
   private listener: TransferListener | null = null;
   private seq = 0;

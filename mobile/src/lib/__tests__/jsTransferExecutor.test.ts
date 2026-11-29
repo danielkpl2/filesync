@@ -8,6 +8,7 @@ const part = (n: number, overrides: Partial<PartTransfer> = {}): PartTransfer =>
   fileUri: "file:///f",
   offset: (n - 1) * 4,
   length: 4,
+  allowCellular: true,
   ...overrides,
 });
 

@@ -37,6 +37,8 @@ const config: ExpoConfig = {
     "expo-router",
     "expo-sqlite",
     "expo-secure-store",
+    // Periodic headless sync (WorkManager / BGTaskScheduler).
+    "expo-background-task",
     ["expo-build-properties", { android: { usesCleartextTraffic: !isProduction } }],
   ],
   experiments: { typedRoutes: true },

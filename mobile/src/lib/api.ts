@@ -152,7 +152,7 @@ export class ApiClient {
   }
 
   partUrls(jobId: string, partNumbers: number[]) {
-    return this.request<{ parts: { partNumber: number; url: string; expiresAt: string }[] }>(
+    return this.request<{ parts: { partNumber: number; url: string; expiresAt: string }[]; completionToken?: string | null }>(
       "POST",
       `/api/uploads/${encodeURIComponent(jobId)}/parts/urls`,
       { partNumbers },

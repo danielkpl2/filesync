@@ -239,6 +239,33 @@ public class UploadTests : IDisposable
     }
 
     [Fact]
+    public async Task Completion_token_allows_only_completing_its_own_job()
+    {
+        var device = await DeviceWithFileAsync();
+        var job = await CreateJobAsync(device);
+        var uploadId = (await StartAsync(device, job.JobId)).GetProperty("uploadId").GetString()!;
+        var urls = (await (await device.PostAsJsonAsync($"/api/uploads/{job.JobId}/parts/urls", new { })).Content.ReadFromJsonAsync<PartUrlsResponse>())!;
+        Assert.False(string.IsNullOrEmpty(urls.CompletionToken));
+        PutAllParts(uploadId);
+
+        var anonymous = _app.CreateClient();
+        HttpRequestMessage Complete(string jobId, string? token)
+        {
+            var msg = new HttpRequestMessage(HttpMethod.Post, $"/api/uploads/{jobId}/complete-with-token");
+            if (token is not null) msg.Headers.Add("X-Completion-Token", token);
+            return msg;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.SendAsync(Complete(job.JobId, null))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.SendAsync(Complete(job.JobId, urls.CompletionToken + "x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.SendAsync(Complete("job_other", urls.CompletionToken))).StatusCode);
+
+        var ok = await anonymous.SendAsync(Complete(job.JobId, urls.CompletionToken));
+        ok.EnsureSuccessStatusCode();
+        Assert.Equal("completed", (await ok.Content.ReadFromJsonAsync<UploadJobDto>())!.Status);
+    }
+
+    [Fact]
     public async Task Uploads_list_is_scoped_to_the_calling_device()
     {
         var device = await DeviceWithFileAsync();

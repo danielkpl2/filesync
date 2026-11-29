@@ -24,3 +24,7 @@ backend/data/
 .DS_Store
 .idea/
 .vscode/
+
+# Native module build output
+mobile/modules/*/android/build/
+mobile/modules/*/android/.cxx/

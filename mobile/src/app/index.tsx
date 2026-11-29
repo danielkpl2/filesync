@@ -113,8 +113,8 @@ export default function SyncScreen() {
           ]}
         />
         <Text style={[ui.muted, { fontSize: 12 }]}>
-          {settings.syncMode === "auto" ? "New files upload automatically." : "Tap Upload on a file to send it."} Uploads currently run while the app is open
-          (background transfers come in Phase 4).
+          {settings.syncMode === "auto" ? "New files upload automatically." : "Tap Upload on a file to send it."}{" "}
+          {app.executor?.runsInBackground ? "Uploads continue in the background (see Settings for limits)." : "Uploads run while the app is open."}
         </Text>
       </Card>
 
