@@ -47,6 +47,13 @@ public sealed class CloudInventory(AppDbContext db, IObjectStorage storage, AppO
     {
         var listed = (await storage.ListObjectsAsync(options.S3Prefix, ct)).Where(o => ParseKey(o.Key) is not null).ToList();
         var existing = await db.CloudObjects.ToDictionaryAsync(o => o.Key, ct);
+        // Files synced before version tracking existed have no CloudETag. The previously recorded object ETag is the
+        // version the device synced, so backfill it before recording any change (otherwise the change would be lost).
+        var untracked = await db.DeviceFiles
+            .Where(f => f.CloudETag == null && f.CloudVerifiedAt != null && f.CloudObjectKey != null)
+            .ToDictionaryAsync(f => f.CloudObjectKey!, ct);
+        foreach (var (key, file) in untracked)
+            if (existing.TryGetValue(key, out var known) && known.ETag is not null) file.CloudETag = known.ETag;
         var now = time.GetUtcNow().UtcDateTime;
         var upserted = 0;
         foreach (var o in listed)
