@@ -21,6 +21,12 @@ cd backend && dotnet ef migrations add <Name> --project FileSync.Api -o Data/Mig
 cd backend/web && npm run typecheck && npm test && npm run build
 ```
 
+## Toolchain (this machine)
+
+- macOS 15.3.1 (no macOS upgrade planned), Xcode 16.2, iOS 18.3 simulator runtime (iPhone 16 family). This is why the mobile app uses Expo SDK 57 (RN 0.86, min Xcode 16.1); SDK 58+ needs Xcode 26.4 / macOS Tahoe.
+- Android SDK at `~/Library/Android/sdk` with cmdline-tools (`cmdline-tools/latest/bin/sdkmanager`, `avdmanager`), emulator 37.3, platform-tools 37.0. Emulator AVD: `Pixel_8_API_36` (Android 16, Google APIs, 4 GB RAM). Start with `emulator -avd Pixel_8_API_36`.
+- Java 17 (Zulu) via `JAVA_HOME`. Node 26.
+
 ## Dependencies
 
 - Pin exact versions. Prefer releases published at least 7 days ago (check with `npm view <pkg> time` / NuGet registration API).
