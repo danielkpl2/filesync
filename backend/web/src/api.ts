@@ -74,6 +74,19 @@ export interface StorageStatus {
   multipartUploads: MultipartUpload[];
 }
 
+export interface CloudUpload {
+  id: string;
+  deviceId: string;
+  fileId: string;
+  objectKey: string;
+  filename: string;
+  sizeBytes: number;
+  partSizeBytes: number;
+  partCount: number;
+  status: string;
+  parts?: Array<{ partNumber: number; url: string }>;
+}
+
 export interface VerifyResult {
   fileId: string;
   exists: boolean;
@@ -135,6 +148,10 @@ export const api = {
     request<VerifyResult>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/verify`),
   storage: () => request<StorageStatus>("GET", "/api/storage"),
   abortOrphanUpload: (key: string, uploadId: string) => request<void>("POST", "/api/storage/multipart-uploads/abort", { key, uploadId }),
+  createCloudUpload: (deviceId: string, file: { filename: string; sizeBytes: number; mimeType: string }) =>
+    request<CloudUpload>("POST", `/api/devices/${encodeURIComponent(deviceId)}/cloud-uploads`, file),
+  completeCloudUpload: (id: string) => request<CloudUpload>("POST", `/api/cloud-uploads/${encodeURIComponent(id)}/complete`),
+  abortCloudUpload: (id: string) => request<CloudUpload>("POST", `/api/cloud-uploads/${encodeURIComponent(id)}/abort`),
   deleteOnDevice: (deviceId: string, fileId: string) =>
     request<void>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/delete-on-device`),
 };

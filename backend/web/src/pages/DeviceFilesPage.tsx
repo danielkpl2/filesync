@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type DeviceFile, type SyncStatus } from "../api";
+import { CloudUploadPanel } from "../components/CloudUploadPanel";
 import { DeleteFileDialog } from "../components/DeleteFileDialog";
 import { FileCountsView } from "../components/FileCountsView";
 import { StatusBadge } from "../components/StatusBadge";
@@ -76,6 +77,8 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
           </button>
         )}
       </section>
+
+      {!device.isRevoked && <CloudUploadPanel deviceId={device.id} deviceName={device.name} onUploaded={() => void refresh()} />}
 
       <div className="filters" role="group" aria-label="Filter by status">
         {FILTERS.map((f) => (

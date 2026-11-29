@@ -107,7 +107,7 @@ describe("DeviceFilesPage", () => {
       },
     });
     render(<DeviceFilesPage deviceId="device-1" />);
-    expect(await screen.findByText(/Two-way/)).toBeInTheDocument();
+    expect(await screen.findByText(/· Two-way ·/)).toBeInTheDocument();
     expect(within(screen.getByText("notes.pdf").closest("tr")!).getByText("No (cloud only)")).toBeInTheDocument();
   });
 
