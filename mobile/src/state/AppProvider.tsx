@@ -1,6 +1,6 @@
 import * as Network from "expo-network";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppState } from "react-native";
+import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { registerBackgroundSync, unregisterBackgroundSync } from "@/background/syncTask";
 import { ApiError, AuthLostError, NetworkError } from "@/lib/api";
 import { appVersion, platform } from "@/lib/config";
@@ -179,6 +179,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (status !== "signed-in") return;
     services.current?.uploads.start();
     void registerBackgroundSync().catch((e) => console.warn("Background sync registration failed", e));
+    // Android 13+: the foreground-service upload notification needs permission to be visible (uploads run either way).
+    if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
+      void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => undefined);
+    }
     void refresh();
     const timer = setInterval(() => {
       if (AppState.currentState === "active") void refresh();

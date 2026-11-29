@@ -1,12 +1,19 @@
 package expo.modules.backgrounduploader
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -20,6 +27,9 @@ import java.net.URL
  * survives the app being backgrounded or its process being killed, and respects the network constraint
  * (unmetered for Wi-Fi only). Connectivity errors are retried by WorkManager with backoff.
  */
+/** The source file is missing, shorter than expected or unreadable (a permanent, file-level failure). */
+class SourceFileException(message: String) : Exception(message)
+
 class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
   override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -36,6 +46,9 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
       ResultStore.deliver(applicationContext, PartResult(jobId, partNumber, ok = false, kind = kind, status = status, message = message))
       return Result.success()
     }
+
+    val title = Uri.parse(fileUri).lastPathSegment ?: "file"
+    promoteToForeground(jobId, title, partNumber, 0)
 
     val file = try {
       val path = Uri.parse(fileUri).path ?: throw IOException("Invalid file URI")
@@ -65,14 +78,15 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
           connection.outputStream.use { out ->
             while (remaining > 0) {
               val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-              if (n < 0) throw IllegalStateException("Unexpected end of file")
+              if (n < 0) throw SourceFileException("Unexpected end of file")
               out.write(buffer, 0, n)
               remaining -= n
               sent += n
               val now = System.currentTimeMillis()
-              if (now - lastProgressAt > 500) {
+              if (now - lastProgressAt > 1000) {
                 lastProgressAt = now
                 setProgress(workDataOf(KEY_BYTES_SENT to sent))
+                promoteToForeground(jobId, title, partNumber, (sent * 100 / length.coerceAtLeast(1)).toInt())
               }
             }
           }
@@ -93,11 +107,51 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
           connection.disconnect()
         }
       }
-    } catch (e: IllegalStateException) {
+    } catch (e: CancellationException) {
+      // Cancelled by WorkManager (cancelJob, REPLACE, constraints lost): not a failure, report nothing.
+      throw e
+    } catch (e: SourceFileException) {
       fail("file", e.message ?: "Cannot read file")
     } catch (e: IOException) {
       // Network problem: WorkManager retries with backoff once the network constraint is met again.
       Result.retry()
+    }
+  }
+
+  /**
+   * Runs this worker as a foreground service (type dataSync) with an upload notification, so Android doesn't defer
+   * it or cut its network while the app is in the background or the screen is locked. Android 12+ refuses to start a
+   * foreground service from the background in some cases; the work then continues as a regular (deferrable) job.
+   */
+  private suspend fun promoteToForeground(jobId: String, title: String, partNumber: Int, percent: Int) {
+    try {
+      setForeground(foregroundInfo(jobId, title, partNumber, percent))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // ForegroundServiceStartNotAllowedException / IllegalStateException: keep running as a normal worker.
+    }
+  }
+
+  private fun foregroundInfo(jobId: String, title: String, partNumber: Int, percent: Int): ForegroundInfo {
+    val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL_ID) == null) {
+      manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "File uploads", NotificationManager.IMPORTANCE_LOW))
+    }
+    val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.stat_sys_upload)
+      .setContentTitle("Uploading $title")
+      .setContentText("Part $partNumber")
+      .setProgress(100, percent, false)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .build()
+    // One notification per job, shared by its parallel part workers.
+    val notificationId = NOTIFICATION_BASE + (jobId.hashCode() and 0xffff)
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    } else {
+      ForegroundInfo(notificationId, notification)
     }
   }
 
@@ -132,6 +186,8 @@ class PartUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
   }
 
   companion object {
+    const val CHANNEL_ID = "filesync_uploads"
+    const val NOTIFICATION_BASE = 0x5000
     const val KEY_COMPLETION_URL = "completionUrl"
     const val KEY_COMPLETION_TOKEN = "completionToken"
     const val KEY_JOB_ID = "jobId"

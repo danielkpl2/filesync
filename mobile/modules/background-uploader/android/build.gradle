@@ -17,4 +17,6 @@ android {
 dependencies {
   // Same version as expo-background-task, so a single WorkManager is used.
   implementation 'androidx.work:work-runtime-ktx:2.9.1'
+  // NotificationCompat for the upload notification; React Native already brings a newer androidx.core.
+  implementation 'androidx.core:core-ktx:1.13.1'
 }

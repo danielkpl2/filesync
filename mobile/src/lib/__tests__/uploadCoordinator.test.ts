@@ -267,14 +267,17 @@ describe("UploadCoordinator", () => {
 
     env.network = "cellular";
     await coordinator.conditionsChanged();
-    expect(executor.cancelled).toEqual(["job-1"]);
+    // Background executor: queued parts stay with the OS (which enforces the network rule itself).
+    expect(executor.cancelled).toEqual([]);
     expect(coordinator.status()).toBeNull();
     expect(files.map.get("a")).toMatchObject({ localStatus: "uploading", uploadedBytes: 10 });
 
     env.network = "wifi";
     await coordinator.conditionsChanged();
     await flush();
+    // Re-attached, not re-enqueued.
     expect(executor.queued.map((p) => p.partNumber)).toEqual([2, 3]);
+    expect(coordinator.status()).toEqual({ fileId: "a", phase: "uploading" });
   });
 
   it("pauses an automatically started upload when switching to Manual", async () => {
@@ -477,6 +480,17 @@ describe("UploadCoordinator", () => {
     await coordinator.resync();
     await flush();
     expect(executor.queued.map((p) => p.partNumber).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("leaves background-executor tasks queued when the network drops", async () => {
+    const { coordinator, executor, env } = setup();
+    coordinator.start();
+    await flush();
+    env.network = "none";
+    await coordinator.conditionsChanged();
+    expect(executor.cancelled).toEqual([]);
+    expect(executor.queued).toHaveLength(3);
+    expect(coordinator.status()).toBeNull();
   });
 
   it("leaves background-executor tasks running when the API is temporarily unreachable", async () => {

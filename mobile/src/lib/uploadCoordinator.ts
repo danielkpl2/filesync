@@ -118,8 +118,12 @@ export class UploadCoordinator implements TransferListener {
       const file = await this.deps.files.get(a.file.id);
       const blocked = transferBlock(this.deps.getSettings().connectivityPolicy, this.deps.getNetwork()) !== null;
       const stillValid = file && a.jobId && file.uploadJobId === a.jobId && file.sizeBytes === a.file.sizeBytes;
-      if (blocked || !file || !isUploadEligible(file, this.deps.getSettings().syncMode) || (a.jobId && !stillValid)) {
+      if (!file || !isUploadEligible(file, this.deps.getSettings().syncMode) || (a.jobId && !stillValid)) {
         await this.cancelActive();
+      } else if (blocked) {
+        // Connectivity alone: a background executor waits for the network itself (WorkManager constraints /
+        // URLSession), and cancelled tasks couldn't be re-queued while the app is frozen. Only step back.
+        await this.pauseActive();
       }
     }
     this.clearRetry();
@@ -476,7 +480,9 @@ export class UploadCoordinator implements TransferListener {
 
   private async markCompleted(a: ActiveUpload) {
     if (this.active !== a) return;
-    // Drop any leftover tasks (e.g. duplicates re-enqueued after a missed event); S3 already has every part.
+    // Detach first so events from the cancelled leftovers below are ignored, then drop leftover tasks
+    // (e.g. duplicates re-enqueued after a missed event); S3 already has every part.
+    this.active = null;
     await this.deps.executor.cancelJob(a.jobId);
     await this.deps.files.update(a.file.id, {
       localStatus: "completed",
