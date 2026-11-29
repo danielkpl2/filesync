@@ -27,6 +27,9 @@ export function formatDateTime(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "—";
 }
 
+export const directionLabel = (direction: string | undefined) =>
+  direction === "download-only" ? "To device" : direction === "two-way" ? "Two-way" : "To cloud";
+
 export const syncModeLabel = (mode: string) => (mode === "auto" ? "Auto" : mode === "manual" ? "Manual" : mode);
 
 export const connectivityLabel = (policy: string) =>

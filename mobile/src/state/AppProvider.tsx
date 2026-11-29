@@ -2,7 +2,7 @@ import * as Network from "expo-network";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { registerBackgroundSync, unregisterBackgroundSync } from "@/background/syncTask";
-import { ApiError, AuthLostError, NetworkError } from "@/lib/api";
+import { ApiError, AuthLostError, NetworkError, type BackendFileState } from "@/lib/api";
 import { appVersion, platform } from "@/lib/config";
 import { deleteFile as runDelete, type DeleteTarget } from "@/lib/deletion";
 import { availableDiskSpace, deleteManagedFile, generateTestFile, importFiles } from "@/lib/fileStore";
@@ -11,7 +11,7 @@ import { normalizeApiUrl } from "@/lib/settings";
 import type { ReportResult } from "@/lib/syncEngine";
 import { networkKind, type NetworkKind } from "@/lib/syncPolicy";
 import { formatBytes, type TestFileKind } from "@/lib/testFiles";
-import type { ConnectivityPolicy, LocalFile, Settings, SyncMode } from "@/lib/types";
+import type { ConnectivityPolicy, LocalFile, Settings, SyncDirection, SyncMode } from "@/lib/types";
 import type { UploadStatus } from "@/lib/uploadCoordinator";
 
 /** Periodic inventory report while the app is in the foreground. */
@@ -29,6 +29,8 @@ interface AppContextValue {
   status: AuthStatus;
   settings: Settings | null;
   files: LocalFile[];
+  /** Files in this device's cloud area that are not on the device (from the last report). */
+  cloudOnly: BackendFileState[];
   network: NetworkKind;
   upload: UploadStatus | null;
   /** Transfer executor in use and whether it keeps running in the background. */
@@ -39,6 +41,8 @@ interface AppContextValue {
   signOut(): Promise<void>;
   setSyncMode(mode: SyncMode): Promise<void>;
   setConnectivityPolicy(policy: ConnectivityPolicy): Promise<void>;
+  setSyncDirection(direction: SyncDirection): Promise<void>;
+  deleteCloudOnly(fileId: string): Promise<void>;
   generate(kind: TestFileKind): Promise<void>;
   importFromDevice(): Promise<number>;
   refresh(): Promise<void>;
@@ -58,6 +62,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [files, setFiles] = useState<LocalFile[]>([]);
+  const [cloudOnly, setCloudOnly] = useState<BackendFileState[]>([]);
   const [network, setNetwork] = useState<NetworkKind>("none");
   const [upload, setUpload] = useState<UploadStatus | null>(null);
   const [executor, setExecutor] = useState<{ name: string; runsInBackground: boolean } | null>(null);
@@ -84,7 +89,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const reloadFiles = useCallback(async () => {
     const s = services.current;
     if (!s) return;
-    setFiles(await s.files.live());
+    const live = await s.files.live();
+    setFiles(live);
+    const liveIds = new Set(live.map((f) => f.id));
+    setCloudOnly(s.engine.remoteFiles().filter((r) => r.location === "cloud" && !liveIds.has(r.id)));
     setUpload(s.uploads.status());
   }, []);
 
@@ -236,7 +244,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const changeSetting = useCallback(
-    async <K extends "syncMode" | "connectivityPolicy">(key: K, value: Settings[K]) => {
+    async <K extends "syncMode" | "connectivityPolicy" | "syncDirection">(key: K, value: Settings[K]) => {
       await updateSetting(key, value);
       if (key === "connectivityPolicy") await services.current?.uploads.policyChanged();
       else await services.current?.uploads.conditionsChanged();
@@ -247,6 +255,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setSyncMode = useCallback((mode: SyncMode) => changeSetting("syncMode", mode), [changeSetting]);
   const setConnectivityPolicy = useCallback((policy: ConnectivityPolicy) => changeSetting("connectivityPolicy", policy), [changeSetting]);
+  const setSyncDirection = useCallback((direction: SyncDirection) => changeSetting("syncDirection", direction), [changeSetting]);
+
+  /** Deletes a file that exists only in this device's cloud area. */
+  const deleteCloudOnly = useCallback(
+    async (fileId: string) => {
+      const s = services.current;
+      if (!s) return;
+      try {
+        await s.api.deleteFromCloud(settingsRef.current!.deviceId, fileId);
+      } catch (e) {
+        if (e instanceof NetworkError) throw new Error("Cannot reach the server; deleting from the cloud needs a connection.");
+        throw e;
+      }
+      await refresh();
+    },
+    [refresh],
+  );
 
   const generate = useCallback(
     async (kind: TestFileKind) => {
@@ -316,6 +341,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       status,
       settings,
       files,
+      cloudOnly,
       network,
       upload,
       executor,
@@ -325,13 +351,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       signOut,
       setSyncMode,
       setConnectivityPolicy,
+      setSyncDirection,
+      deleteCloudOnly,
       generate,
       importFromDevice,
       refresh,
       uploadFiles,
       deleteFile,
     }),
-    [status, settings, files, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, generate, importFromDevice, refresh, uploadFiles, deleteFile],
+    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

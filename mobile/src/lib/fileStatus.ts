@@ -1,5 +1,5 @@
 import { isUploadEligible, transferBlock, type NetworkKind } from "./syncPolicy";
-import type { ConnectivityPolicy, LocalFile, SyncMode } from "./types";
+import type { ConnectivityPolicy, LocalFile, SyncDirection, SyncMode } from "./types";
 
 export type DisplayStatus = "synced" | "uploading" | "waiting" | "failed" | "missing";
 
@@ -16,6 +16,7 @@ export interface StatusContext {
   policy: ConnectivityPolicy;
   network: NetworkKind;
   mode: SyncMode;
+  direction?: SyncDirection;
   /** File currently transferring, if any. */
   activeFileId: string | null;
 }
@@ -35,7 +36,7 @@ export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusVie
   if (ctx.activeFileId === file.id) return { status: "uploading", label: `↑ Uploading ${pct}`, progress, canUpload: false };
 
   const block = transferBlock(ctx.policy, ctx.network);
-  const eligible = isUploadEligible(file, ctx.mode);
+  const eligible = isUploadEligible(file, ctx.mode, ctx.direction);
   const reason = block === "waiting-for-wifi" ? "waiting for Wi-Fi" : block === "waiting-for-network" ? "waiting for network" : null;
   const retrying = file.lastError ? ` (retrying: ${file.lastError})` : "";
 

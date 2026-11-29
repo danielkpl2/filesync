@@ -165,7 +165,7 @@ function setup(opts: { mode?: Settings["syncMode"]; network?: NetworkKind; files
   const executor = new FakeExecutor(backend);
   const files = new FakeFiles();
   for (const f of opts.files ?? [file("a")]) files.map.set(f.id, f);
-  const settings: Settings = { deviceId: "dev", deviceName: "d", apiBaseUrl: "x", syncMode: opts.mode ?? "auto", connectivityPolicy: "wifi-only", lastManifestSync: null };
+  const settings: Settings = { deviceId: "dev", deviceName: "d", apiBaseUrl: "x", syncMode: opts.mode ?? "auto", connectivityPolicy: "wifi-only", syncDirection: "upload-only", lastManifestSync: null };
   const env = { network: opts.network ?? ("wifi" as NetworkKind) };
   const timers: { fn: () => void; ms: number }[] = [];
   const requestReport = jest.fn(async () => undefined);

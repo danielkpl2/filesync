@@ -5,7 +5,7 @@ import type { DeleteTarget } from "@/lib/deletion";
 import { countByStatus, describeFile, type DisplayStatus } from "@/lib/fileStatus";
 import { connectivityLabel, networkLabel } from "@/lib/syncPolicy";
 import { formatBytes, TEST_FILE_KINDS } from "@/lib/testFiles";
-import type { ConnectivityPolicy, LocalFile, SyncMode } from "@/lib/types";
+import type { ConnectivityPolicy, LocalFile, SyncDirection, SyncMode } from "@/lib/types";
 import { useApp } from "@/state/AppProvider";
 
 const statusColor: Record<DisplayStatus, string> = {
@@ -37,9 +37,9 @@ export default function SyncScreen() {
     () =>
       app.files.map((file) => ({
         file,
-        view: describeFile(file, { policy: settings.connectivityPolicy, network, mode: settings.syncMode, activeFileId }),
+        view: describeFile(file, { policy: settings.connectivityPolicy, network, mode: settings.syncMode, direction: settings.syncDirection, activeFileId }),
       })),
-    [app.files, settings.connectivityPolicy, settings.syncMode, network, activeFileId],
+    [app.files, settings.connectivityPolicy, settings.syncMode, settings.syncDirection, network, activeFileId],
   );
   const counts = countByStatus(rows.map((r) => r.view));
   const uploadable = rows.filter((r) => r.view.canUpload && r.file.localStatus !== "failed").map((r) => r.file.id);
@@ -50,6 +50,13 @@ export default function SyncScreen() {
     } catch (e) {
       Alert.alert("Something went wrong", e instanceof Error ? e.message : String(e));
     }
+  }
+
+  function confirmDeleteCloudOnly(fileId: string, name: string) {
+    Alert.alert(`Delete ${name} from the cloud?`, "Permanently deletes the S3 copy. It is not on this device.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete from cloud", style: "destructive", onPress: () => void run(() => app.deleteCloudOnly(fileId)) },
+    ]);
   }
 
   /** One dialog that both picks the deletion target and confirms exactly what will be deleted. */
@@ -102,6 +109,17 @@ export default function SyncScreen() {
             { value: "manual", label: "MANUAL" },
           ]}
         />
+        <Text style={ui.sectionTitle}>Direction</Text>
+        <Segmented<SyncDirection>
+          label="Direction"
+          value={settings.syncDirection}
+          onChange={(d) => run(() => app.setSyncDirection(d))}
+          options={[
+            { value: "upload-only", label: "To cloud" },
+            { value: "download-only", label: "To device" },
+            { value: "two-way", label: "Both" },
+          ]}
+        />
         <Text style={ui.sectionTitle}>Connectivity</Text>
         <Segmented<ConnectivityPolicy>
           label="Connectivity"
@@ -113,7 +131,8 @@ export default function SyncScreen() {
           ]}
         />
         <Text style={[ui.muted, { fontSize: 12 }]}>
-          {settings.syncMode === "auto" ? "New files upload automatically." : "Tap Upload on a file to send it."}{" "}
+          {settings.syncMode === "auto" && settings.syncDirection !== "download-only" ? "New files upload automatically." : "Tap Upload on a file to send it."}{" "}
+          {settings.syncDirection !== "upload-only" && "Downloading cloud files to this device is coming soon. "}
           {app.executor?.runsInBackground ? "Uploads continue in the background (see Settings for limits)." : "Uploads run while the app is open."}
         </Text>
       </Card>
@@ -179,6 +198,23 @@ export default function SyncScreen() {
       data={rows}
       keyExtractor={(r) => r.file.id}
       ListHeaderComponent={header}
+      ListFooterComponent={
+        app.cloudOnly.length > 0 ? (
+          <View style={{ gap: 10, marginTop: 10 }}>
+            <Text style={ui.sectionTitle}>Only in the cloud ({app.cloudOnly.length})</Text>
+            {app.cloudOnly.map((f) => (
+              <Card key={f.id} style={{ gap: 4 }}>
+                <Text style={styles.filename}>{f.filename ?? f.id}</Text>
+                <Text style={ui.muted}>{formatBytes(f.sizeBytes)}</Text>
+                <Text style={{ color: colors.primary, fontWeight: "600" }}>☁ Cloud only</Text>
+                <View style={styles.rowActions}>
+                  <Button title="Delete from cloud" variant="secondary" onPress={() => confirmDeleteCloudOnly(f.id, f.filename ?? f.id)} />
+                </View>
+              </Card>
+            ))}
+          </View>
+        ) : null
+      }
       ListEmptyComponent={<Text style={[ui.muted, { textAlign: "center", marginTop: 16 }]}>No files yet. Generate a test file or import one.</Text>}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
       renderItem={({ item: { file, view } }) => (

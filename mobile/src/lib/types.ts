@@ -1,5 +1,7 @@
 export type SyncMode = "auto" | "manual";
 export type ConnectivityPolicy = "wifi-only" | "wifi-and-cellular";
+/** Which way this device syncs with its own cloud area (design spec 20.0). */
+export type SyncDirection = "upload-only" | "download-only" | "two-way";
 
 /** Local sync state of a file, also reported to the backend in the manifest. */
 export type LocalStatus = "queued" | "uploading" | "completed" | "failed";
@@ -36,9 +38,11 @@ export interface Settings {
   apiBaseUrl: string;
   syncMode: SyncMode;
   connectivityPolicy: ConnectivityPolicy;
+  syncDirection: SyncDirection;
   /** Milliseconds since epoch of the last successful complete manifest report. */
   lastManifestSync: number | null;
 }
 
 export const SYNC_MODES: readonly SyncMode[] = ["auto", "manual"];
 export const CONNECTIVITY_POLICIES: readonly ConnectivityPolicy[] = ["wifi-only", "wifi-and-cellular"];
+export const SYNC_DIRECTIONS: readonly SyncDirection[] = ["upload-only", "download-only", "two-way"];

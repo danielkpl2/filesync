@@ -15,6 +15,8 @@ export interface DeviceSummary {
   appVersion: string;
   syncMode: string;
   connectivityPolicy: string;
+  /** "upload-only", "download-only" or "two-way". */
+  syncDirection?: string;
   createdAt: string;
   lastSeenAt: string;
   lastManifestAt: string | null;
@@ -43,6 +45,8 @@ export interface DeviceFile {
   lastError: string | null;
   /** The dashboard asked the device to delete its local copy; pending until the device reports it. */
   deleteOnDeviceRequestedAt?: string | null;
+  /** "device", "cloud" or "both". */
+  location?: "device" | "cloud" | "both";
 }
 
 export interface DashboardSummary {

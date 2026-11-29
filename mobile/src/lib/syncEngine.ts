@@ -1,4 +1,4 @@
-import { ApiClient, ApiError, AuthLostError, NetworkError } from "./api";
+import { ApiClient, ApiError, AuthLostError, NetworkError, type BackendFileState } from "./api";
 import { diffInventory, hasChanges, type InventoryChanges, type ScannedFile } from "./inventory";
 import { buildManifestBatches } from "./manifest";
 import type { LocalFile, Settings } from "./types";
@@ -38,6 +38,13 @@ export interface ReportResult {
  * (timer, foregrounding, user action) never interleave scans or manifests.
  */
 export class SyncEngine {
+  /** Backend view of this device's files from the last successful report (includes cloud-only files). */
+  private remote: BackendFileState[] = [];
+
+  remoteFiles(): readonly BackendFileState[] {
+    return this.remote;
+  }
+
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: SyncEngineDeps) {}
@@ -69,7 +76,12 @@ export class SyncEngine {
     return this.serial(async () => {
       const s = this.deps.getSettings();
       return this.attempt(() =>
-        this.deps.api.heartbeat(s.deviceId, { syncMode: s.syncMode, connectivityPolicy: s.connectivityPolicy, appVersion: this.deps.appVersion }),
+        this.deps.api.heartbeat(s.deviceId, {
+          syncMode: s.syncMode,
+          connectivityPolicy: s.connectivityPolicy,
+          syncDirection: s.syncDirection,
+          appVersion: this.deps.appVersion,
+        }),
       );
     });
   }
@@ -113,6 +125,7 @@ export class SyncEngine {
    */
   private async adoptBackendState(deviceId: string) {
     const { files: remote } = await this.deps.api.syncState(deviceId);
+    this.remote = remote;
     const byId = new Map(remote.map((r) => [r.id, r]));
     for (const f of await this.deps.files.all()) {
       const r = byId.get(f.id);

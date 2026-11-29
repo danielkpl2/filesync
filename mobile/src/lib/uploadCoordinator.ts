@@ -118,7 +118,7 @@ export class UploadCoordinator implements TransferListener {
       const file = await this.deps.files.get(a.file.id);
       const blocked = transferBlock(this.deps.getSettings().connectivityPolicy, this.deps.getNetwork()) !== null;
       const stillValid = file && a.jobId && file.uploadJobId === a.jobId && file.sizeBytes === a.file.sizeBytes;
-      if (!file || !isUploadEligible(file, this.deps.getSettings().syncMode) || (a.jobId && !stillValid)) {
+      if (!file || !isUploadEligible(file, this.deps.getSettings().syncMode, this.deps.getSettings().syncDirection) || (a.jobId && !stillValid)) {
         await this.cancelActive();
       } else if (blocked) {
         // Connectivity alone: a background executor waits for the network itself (WorkManager constraints /
@@ -154,7 +154,7 @@ export class UploadCoordinator implements TransferListener {
     if (transferBlock(settings.connectivityPolicy, this.deps.getNetwork()) !== null) return;
 
     const candidates = (await this.deps.files.live())
-      .filter((f) => isUploadEligible(f, settings.syncMode))
+      .filter((f) => isUploadEligible(f, settings.syncMode, settings.syncDirection))
       .filter((f) => !(f.localStatus === "failed" && this.failedThisSession.has(f.id)))
       // Explicit requests first, then resume partially uploaded files, then oldest first.
       .sort((a, b) => Number(b.uploadRequested) - Number(a.uploadRequested) || Number(b.uploadJobId !== null) - Number(a.uploadJobId !== null) || a.createdAt - b.createdAt);
@@ -313,7 +313,7 @@ export class UploadCoordinator implements TransferListener {
     const settings = this.deps.getSettings();
     if (transferBlock(settings.connectivityPolicy, this.deps.getNetwork()) !== null) return summary;
     const files = (await this.deps.files.live())
-      .filter((f) => isUploadEligible(f, settings.syncMode) && f.localStatus !== "failed")
+      .filter((f) => isUploadEligible(f, settings.syncMode, settings.syncDirection) && f.localStatus !== "failed")
       .sort((x, y) => Number(y.uploadJobId !== null) - Number(x.uploadJobId !== null) || x.createdAt - y.createdAt);
 
     for (const file of files) {

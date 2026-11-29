@@ -1,6 +1,6 @@
 import { api, type DashboardSummary, type DeviceSummary } from "../api";
 import { FileCountsView } from "../components/FileCountsView";
-import { connectivityLabel, formatRelative, platformLabel, syncModeLabel } from "../format";
+import { connectivityLabel, directionLabel, formatRelative, platformLabel, syncModeLabel } from "../format";
 import { usePolling } from "../hooks";
 
 const REFRESH_MS = 10_000;
@@ -65,6 +65,7 @@ function DeviceCard({ device: d }: { device: DeviceSummary }) {
         <p>Last seen: {formatRelative(d.lastSeenAt)}</p>
         <p>Mode: {syncModeLabel(d.syncMode)}</p>
         <p>Connectivity: {connectivityLabel(d.connectivityPolicy)}</p>
+        <p>Direction: {directionLabel(d.syncDirection)}</p>
         <FileCountsView counts={d.files} />
       </a>
     </li>

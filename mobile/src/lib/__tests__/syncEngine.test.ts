@@ -30,7 +30,7 @@ function setup(
     deviceName: "Pixel",
     apiBaseUrl: "http://api",
     syncMode: "manual",
-    connectivityPolicy: "wifi-only",
+    connectivityPolicy: "wifi-only", syncDirection: "upload-only",
     lastManifestSync: null,
   };
   const api = {

@@ -1,4 +1,4 @@
-import { CONNECTIVITY_POLICIES, SYNC_MODES, type ConnectivityPolicy, type Settings, type SyncMode } from "./types";
+import { CONNECTIVITY_POLICIES, SYNC_DIRECTIONS, SYNC_MODES, type ConnectivityPolicy, type Settings, type SyncDirection, type SyncMode } from "./types";
 
 export type SettingsKey = keyof Settings;
 
@@ -15,6 +15,8 @@ export function parseSettings(rows: { key: string; value: string }[], defaults: 
     apiBaseUrl: map.get("apiBaseUrl") || defaults.apiBaseUrl,
     syncMode: oneOf(map.get("syncMode"), SYNC_MODES, "manual" as SyncMode),
     connectivityPolicy: oneOf(map.get("connectivityPolicy"), CONNECTIVITY_POLICIES, "wifi-only" as ConnectivityPolicy),
+    // Upload only until the user opts into downloads, so existing behaviour is unchanged.
+    syncDirection: oneOf(map.get("syncDirection"), SYNC_DIRECTIONS, "upload-only" as SyncDirection),
     lastManifestSync: Number.isFinite(lastSync) && lastSync > 0 ? lastSync : null,
   };
 }

@@ -17,6 +17,7 @@ export interface ManifestRequest {
   isFinalBatch: boolean;
   syncMode: string;
   connectivityPolicy: string;
+  syncDirection?: string;
   files: ManifestFile[];
 }
 
@@ -29,7 +30,7 @@ export const MANIFEST_BATCH_SIZE = 500;
  */
 export function buildManifestBatches(
   files: LocalFile[],
-  settings: Pick<Settings, "syncMode" | "connectivityPolicy">,
+  settings: Pick<Settings, "syncMode" | "connectivityPolicy"> & Partial<Pick<Settings, "syncDirection">>,
   scanId: string,
   batchSize = MANIFEST_BATCH_SIZE,
 ): ManifestRequest[] {
@@ -41,6 +42,7 @@ export function buildManifestBatches(
       isFinalBatch: i + batchSize >= live.length,
       syncMode: settings.syncMode,
       connectivityPolicy: settings.connectivityPolicy,
+      syncDirection: settings.syncDirection,
       files: live.slice(i, i + batchSize).map(toManifestFile),
     });
   }

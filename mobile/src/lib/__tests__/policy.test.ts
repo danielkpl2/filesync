@@ -40,8 +40,19 @@ describe("shouldAutoUpload", () => {
 describe("parseSettings", () => {
   const defaults = { deviceId: "new-id", deviceName: "Pixel", apiBaseUrl: "http://10.0.2.2:5080" };
 
-  it("defaults to Manual + Wi-Fi only on a fresh install", () => {
-    expect(parseSettings([], defaults)).toEqual({ ...defaults, syncMode: "manual", connectivityPolicy: "wifi-only", lastManifestSync: null });
+  it("defaults to Manual + Wi-Fi only + upload only on a fresh install", () => {
+    expect(parseSettings([], defaults)).toEqual({
+      ...defaults,
+      syncMode: "manual",
+      connectivityPolicy: "wifi-only",
+      syncDirection: "upload-only",
+      lastManifestSync: null,
+    });
+  });
+
+  it("reads the sync direction and rejects unknown values", () => {
+    expect(parseSettings([{ key: "syncDirection", value: "two-way" }], defaults).syncDirection).toBe("two-way");
+    expect(parseSettings([{ key: "syncDirection", value: "sideways" }], defaults).syncDirection).toBe("upload-only");
   });
 
   it("reads stored values and ignores invalid ones", () => {
@@ -123,6 +134,12 @@ describe("isUploadEligible", () => {
     expect(isUploadEligible({ ...f, localStatus: "completed" }, "auto")).toBe(false);
     expect(isUploadEligible({ ...f, isPresentLocally: false }, "auto")).toBe(false);
     expect(isUploadEligible({ ...f, deletedAt: 1 }, "auto")).toBe(false);
+  });
+
+  it("never uploads automatically in download-only mode, but honours explicit requests", () => {
+    expect(isUploadEligible(f, "auto", "download-only")).toBe(false);
+    expect(isUploadEligible(f, "auto", "two-way")).toBe(true);
+    expect(isUploadEligible({ ...f, uploadRequested: true }, "auto", "download-only")).toBe(true);
   });
 });
 

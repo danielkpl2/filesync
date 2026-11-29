@@ -1,4 +1,4 @@
-import type { ConnectivityPolicy, LocalFile, SyncMode } from "./types";
+import type { ConnectivityPolicy, LocalFile, SyncDirection, SyncMode } from "./types";
 
 export type NetworkKind = "wifi" | "cellular" | "other" | "none";
 
@@ -36,8 +36,9 @@ export function transferBlock(policy: ConnectivityPolicy, network: NetworkKind):
 }
 
 /** Auto mode starts uploads by itself; Manual only on explicit user action. */
-export function shouldAutoUpload(mode: SyncMode, file: { excludeFromAutoUpload: boolean }): boolean {
-  return mode === "auto" && !file.excludeFromAutoUpload;
+export function shouldAutoUpload(mode: SyncMode, file: { excludeFromAutoUpload: boolean }, direction: SyncDirection = "upload-only"): boolean {
+  // Download only: local files are never uploaded automatically (they can still be uploaded manually).
+  return mode === "auto" && direction !== "download-only" && !file.excludeFromAutoUpload;
 }
 
 /**
@@ -45,9 +46,9 @@ export function shouldAutoUpload(mode: SyncMode, file: { excludeFromAutoUpload: 
  * and either explicitly requested by the user or picked up by Auto mode. In Manual mode an upload that was
  * started automatically pauses after its in-flight parts finish.
  */
-export function isUploadEligible(file: LocalFile, mode: SyncMode): boolean {
+export function isUploadEligible(file: LocalFile, mode: SyncMode, direction: SyncDirection = "upload-only"): boolean {
   if (file.deletedAt !== null || !file.isPresentLocally || file.localStatus === "completed") return false;
-  return file.uploadRequested || shouldAutoUpload(mode, file);
+  return file.uploadRequested || shouldAutoUpload(mode, file, direction);
 }
 
 export const networkLabel: Record<NetworkKind, string> = {

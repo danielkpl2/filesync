@@ -29,7 +29,7 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 <br>• after `simctl terminate` (like a user force-quit) iOS stopped the transfers, as documented in 13.2, and relaunching resumed the same job and completed it.
 <br>**Known gaps:** uploads *started* from the background task can't use the Android foreground service (Android 12+); system-terminated (not force-quit) iOS behaviour and Samsung battery management need real-device testing. |
 | Phase 5 — Dashboard and reconciliation polish | **Done** (2026-11-29) | Dashboard deletion (cloud now; device via a pending request the device picks up from sync-state; both). Cloud-only files stay listed. Per-file "Verify" (HeadObject). Storage page: incomplete multipart uploads with tracked/orphan status and abort, plus lifecycle-rule status. Backend refreshes active uploads from S3 every 10 s. Playwright E2E (4 tests). |
-| Two-way sync (section 20) | Design agreed | Per-device areas; Direction (upload only / download only / two-way) × Trigger (Auto / Manual); conflicts resolved by user choice with a default; deletions always explicit with the existing three choices. Phases 2a–2e in section 20.0. |
+| Two-way sync (section 20) | **2a done** (2026-11-29) | Cloud inventory (`CloudObject`: recorded on upload completion, removed on cloud delete, reconciled by listing each device's prefix every 10 min or on demand), per-device Direction setting (default upload only; download only stops Auto uploads), file `location` (device / cloud / both), cloud-only files in the dashboard and app. Next: 2b dashboard uploads + downloads. |
 
 Run tests: `cd backend && dotnet test` · `cd backend/web && npm test`. Simulate a device without the app: `backend/scripts/simulate-device.py` (see section 24.2).
 
@@ -1762,7 +1762,7 @@ Additional states represent active transfers, failures and conflicts.
 
 ### 20.0 Decisions (2026-11-29)
 
-> **Status:** Design agreed, not implemented. These decisions take precedence over the rest of section 20 where they differ.
+> **Status:** Design agreed. **2a implemented** (cloud inventory, Direction setting, locations, cloud-only files); 2b–2e pending. These decisions take precedence over the rest of section 20 where they differ.
 
 **1. Scope: per device.**
 - Each device syncs with **its own cloud area** (`device-sync/{deviceId}/…`), the key layout already in use. There is no shared library across devices.

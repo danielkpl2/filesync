@@ -72,6 +72,9 @@ export interface BackendFileState {
   uploadedBytes: number;
   cloudVerifiedAt: string | null;
   cloudDeletedAt: string | null;
+  filename?: string;
+  /** "device", "cloud" or "both". Cloud-only files (e.g. uploaded from the dashboard) have no local record. */
+  location?: "device" | "cloud" | "both";
   /** Dashboard asked this device to delete its local copy. */
   deleteOnDeviceRequestedAt?: string | null;
 }
@@ -128,7 +131,7 @@ export class ApiClient {
     return (await this.opts.credentials.load()) !== null;
   }
 
-  heartbeat(deviceId: string, body: { syncMode: string; connectivityPolicy: string; appVersion: string }) {
+  heartbeat(deviceId: string, body: { syncMode: string; connectivityPolicy: string; syncDirection?: string; appVersion: string }) {
     return this.request<{ serverTime: string }>("POST", `/api/devices/${encodeURIComponent(deviceId)}/heartbeat`, body);
   }
 

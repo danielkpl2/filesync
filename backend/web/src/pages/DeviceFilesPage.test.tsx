@@ -99,6 +99,18 @@ describe("DeviceFilesPage", () => {
     expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/verify"))).toBe(true);
   });
 
+  it("shows the sync direction and cloud-only files", async () => {
+    mockFetch({
+      "GET /api/devices/device-1": { body: device({ syncDirection: "two-way" }) },
+      "GET /api/devices/device-1/files": {
+        body: [file({ id: "c1", filename: "notes.pdf", isPresentOnDevice: false, location: "cloud", syncStatus: "synced", cloudVerifiedAt: new Date().toISOString() })],
+      },
+    });
+    render(<DeviceFilesPage deviceId="device-1" />);
+    expect(await screen.findByText(/Two-way/)).toBeInTheDocument();
+    expect(within(screen.getByText("notes.pdf").closest("tr")!).getByText("No (cloud only)")).toBeInTheDocument();
+  });
+
   it("shows pending device deletions", async () => {
     mockFetch({
       "GET /api/devices/device-1": { body: device() },

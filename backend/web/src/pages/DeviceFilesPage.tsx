@@ -3,7 +3,7 @@ import { api, type DeviceFile, type SyncStatus } from "../api";
 import { DeleteFileDialog } from "../components/DeleteFileDialog";
 import { FileCountsView } from "../components/FileCountsView";
 import { StatusBadge } from "../components/StatusBadge";
-import { connectivityLabel, formatBytes, formatDateTime, formatRelative, platformLabel, syncModeLabel } from "../format";
+import { connectivityLabel, directionLabel, formatBytes, formatDateTime, formatRelative, platformLabel, syncModeLabel } from "../format";
 import { usePolling } from "../hooks";
 
 const REFRESH_MS = 5_000;
@@ -58,7 +58,7 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
         </div>
         <p className="muted">
           {platformLabel(device.platform)}
-          {device.appVersion && ` · v${device.appVersion}`} · {syncModeLabel(device.syncMode)} ·{" "}
+          {device.appVersion && ` · v${device.appVersion}`} · {syncModeLabel(device.syncMode)} · {directionLabel(device.syncDirection)} ·{" "}
           {connectivityLabel(device.connectivityPolicy)}
         </p>
         <p>
@@ -135,6 +135,7 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
 
 function deviceCell(f: DeviceFile) {
   if (f.deleteOnDeviceRequestedAt) return "Deletion pending";
+  if (f.location === "cloud") return "No (cloud only)";
   return f.isPresentOnDevice ? "Yes" : "No";
 }
 
