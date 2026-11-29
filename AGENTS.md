@@ -24,6 +24,7 @@ cd backend && dotnet build && dotnet test
 cd backend && dotnet run --project FileSync.Api            # http://localhost:5080
 cd backend && dotnet ef migrations add <Name> --project FileSync.Api -o Data/Migrations
 cd backend/web && npm run typecheck && npm test && npm run build
+cd backend/web && npm run build && npm run e2e   # Playwright: starts its own backend on :5099 with a temp DB (no S3 used)
 cd mobile && npm run typecheck && npm test && npm run lint
 cd mobile && npx expo run:android                          # needs ANDROID_HOME=~/Library/Android/sdk and a running emulator
 cd mobile && npx expo run:ios --device "iPhone 16 Pro"

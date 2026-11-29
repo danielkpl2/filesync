@@ -28,7 +28,7 @@ Progress is also recorded next to the relevant sections as `> **Status:**` notes
 <br>• a 64 MB upload continued with the app in the background and completed without the app (native completion token);
 <br>• after `simctl terminate` (like a user force-quit) iOS stopped the transfers, as documented in 13.2, and relaunching resumed the same job and completed it.
 <br>**Known gaps:** uploads *started* from the background task can't use the Android foreground service (Android 12+); system-terminated (not force-quit) iOS behaviour and Samsung battery management need real-device testing. |
-| Phase 5 — Dashboard and reconciliation polish | Partly done early | Device detail page, status filters, progress, stale indicators and device revocation already exist. |
+| Phase 5 — Dashboard and reconciliation polish | **Done** (2026-11-29) | Dashboard deletion (cloud now; device via a pending request the device picks up from sync-state; both). Cloud-only files stay listed. Per-file "Verify" (HeadObject). Storage page: incomplete multipart uploads with tracked/orphan status and abort, plus lifecycle-rule status. Backend refreshes active uploads from S3 every 10 s. Playwright E2E (4 tests). |
 
 Run tests: `cd backend && dotnet test` · `cd backend/web && npm test`. Simulate a device without the app: `backend/scripts/simulate-device.py` (see section 24.2).
 
@@ -1710,25 +1710,30 @@ Replaces the Phase 3 stand-in executor with native executors used for **all** up
 
 ### Phase 5 — Dashboard and reconciliation polish
 
-- Add device detail page.
-- Add file filters.
-- Add upload progress.
-- Add failure and retry information.
-- Add last-reported timestamps.
-- Add stale device indicators.
-- Add S3 object verification.
-- Add incomplete multipart upload visibility.
-- Add lifecycle cleanup configuration.
-- Add dashboard deletion (cloud delete, and device delete via device commands).
-- Add Playwright E2E tests for dashboard login, device list and file views.
+> **Status: Done (2026-11-29).**
+> - **Device deletion from the dashboard:** a `DeleteOnDeviceRequestedAt` field on the file rather than a separate command table. The device sees it in `sync-state`, deletes and tombstones the file, then reports `deleted-locally`, which completes the request. Offline devices act when they next sync; the dashboard shows "Deletion pending" meanwhile.
+> - **Lifecycle status:** the backend's IAM key can't read lifecycle rules (`s3:GetLifecycleConfiguration`), so the storage page says so and points to the S3 console.
+> - **Real-S3 check:** the storage page listed 0 incomplete uploads. Device deletion requested from the dashboard was carried out by the iPhone simulator on its next sync.
+
+- [x] Add device detail page.
+- [x] Add file filters.
+- [x] Add upload progress. (backend reconciles active uploads with S3 every 10 s)
+- [x] Add failure and retry information. (last error per file)
+- [x] Add last-reported timestamps.
+- [x] Add stale device indicators.
+- [x] Add S3 object verification. (per-file Verify; a missing or wrong-size object un-verifies the file)
+- [x] Add incomplete multipart upload visibility. (storage page; untracked uploads can be aborted)
+- [x] Add lifecycle cleanup configuration. (status shown; the rule itself is set in the S3 console)
+- [x] Add dashboard deletion (cloud delete, and device delete via device commands).
+- [x] Add Playwright E2E tests for dashboard login, device list and file views. (`backend/web/e2e`, `npm run e2e`)
 
 **Acceptance criteria:**
 
-- Dashboard accurately represents device inventory.
-- Device-only files are visible.
-- Uploading files show progress.
-- Completed files are verified against S3.
-- Stale device inventories are clearly indicated.
+- [x] Dashboard accurately represents device inventory.
+- [x] Device-only files are visible. (and cloud-only files, deleted on the device but still in S3)
+- [x] Uploading files show progress.
+- [x] Completed files are verified against S3.
+- [x] Stale device inventories are clearly indicated.
 
 ---
 
