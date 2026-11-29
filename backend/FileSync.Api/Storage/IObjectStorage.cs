@@ -25,6 +25,9 @@ public interface IObjectStorage
 
     string GetUploadPartUrl(string key, string uploadId, int partNumber, DateTime expiresAtUtc);
 
+    /// <summary>Presigned GET URL for downloading an object (supports Range requests).</summary>
+    string GetDownloadUrl(string key, DateTime expiresAtUtc);
+
     /// <exception cref="MultipartUploadNotFoundException" />
     Task<IReadOnlyList<UploadedPart>> ListPartsAsync(string key, string uploadId, CancellationToken ct);
 

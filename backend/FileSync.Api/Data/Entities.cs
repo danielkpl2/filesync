@@ -104,3 +104,21 @@ public class CloudObject
     /// <summary>Last time a listing (or an upload completion) confirmed the object exists.</summary>
     public DateTime LastSeenAt { get; set; }
 }
+
+/// <summary>A multipart upload started from the dashboard into a device's cloud area (design spec 20.0, phase 2b).</summary>
+public class CloudUpload
+{
+    public string Id { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string FileId { get; set; } = "";
+    public string ObjectKey { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string MimeType { get; set; } = "";
+    public string S3UploadId { get; set; } = "";
+    public int PartSizeBytes { get; set; }
+    public int PartCount { get; set; }
+    public string Status { get; set; } = Common.JobStatuses.Uploading;
+    public DateTime CreatedAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
+}

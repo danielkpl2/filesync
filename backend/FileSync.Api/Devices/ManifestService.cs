@@ -35,6 +35,15 @@ public sealed class ManifestService(AppDbContext db, TimeProvider time)
             {
                 file = new DeviceFile { DeviceId = deviceId, Id = m.Id! };
                 db.DeviceFiles.Add(file);
+                // A file the device just downloaded from its cloud area (e.g. a dashboard upload) is already in sync.
+                var cloud = await db.CloudObjects.FirstOrDefaultAsync(o => o.DeviceId == deviceId && o.FileId == m.Id, ct);
+                if (cloud is not null && cloud.SizeBytes == m.SizeBytes)
+                {
+                    file.CloudObjectKey = cloud.Key;
+                    file.CloudObjectVersionId = cloud.VersionId;
+                    file.CloudVerifiedAt = time.GetUtcNow().UtcDateTime;
+                    file.SizeBytes = m.SizeBytes;
+                }
             }
             // Content changed since the cloud copy was verified: the cloud copy is outdated until re-uploaded.
             var modifiedAt = m.ModifiedAt?.ToUniversalTime();

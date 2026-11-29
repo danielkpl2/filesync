@@ -64,6 +64,7 @@ app.MapAuthEndpoints();
 app.MapDeviceEndpoints();
 app.MapUploadEndpoints();
 app.MapStorageEndpoints();
+app.MapCloudTransferEndpoints();
 app.Map("/api/{**rest}", () => Results.NotFound());
 // Dashboard SPA (built into wwwroot from backend/web).
 app.MapFallbackToFile("index.html").AllowAnonymous();

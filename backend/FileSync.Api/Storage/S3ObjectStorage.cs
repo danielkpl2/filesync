@@ -46,6 +46,16 @@ public sealed class S3ObjectStorage : IObjectStorage, IDisposable
             Protocol = Protocol.HTTPS,
         });
 
+    public string GetDownloadUrl(string key, DateTime expiresAtUtc) =>
+        _s3.GetPreSignedURL(new GetPreSignedUrlRequest
+        {
+            BucketName = Bucket,
+            Key = key,
+            Verb = HttpVerb.GET,
+            Expires = expiresAtUtc,
+            Protocol = Protocol.HTTPS,
+        });
+
     public async Task<IReadOnlyList<UploadedPart>> ListPartsAsync(string key, string uploadId, CancellationToken ct)
     {
         var parts = new List<UploadedPart>();

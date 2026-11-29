@@ -97,4 +97,6 @@ public sealed class InMemoryObjectStorage : IObjectStorage
             .Where(o => o.Key.StartsWith(prefix, StringComparison.Ordinal))
             .Select(o => new StoredObject(o.Key, o.Value, $"\"etag-{o.Key.GetHashCode():x}\"", DateTime.UtcNow))
             .ToList());
+
+    public string GetDownloadUrl(string key, DateTime expiresAtUtc) => $"https://s3.test/{key}?download&expires={expiresAtUtc:O}";
 }

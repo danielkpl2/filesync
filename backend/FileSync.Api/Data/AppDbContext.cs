@@ -9,6 +9,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<DeviceFile> DeviceFiles => Set<DeviceFile>();
     public DbSet<UploadJob> UploadJobs => Set<UploadJob>();
     public DbSet<CloudObject> CloudObjects => Set<CloudObject>();
+    public DbSet<CloudUpload> CloudUploads => Set<CloudUpload>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {

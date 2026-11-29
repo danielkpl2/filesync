@@ -36,17 +36,17 @@ public sealed class DeviceQueries(AppDbContext db, AppOptions options, TimeProvi
         var known = files.Select(f => f.Id).ToHashSet();
         var tombstoned = await db.DeviceFiles.AsNoTracking()
             .Where(f => f.DeviceId == deviceId && f.DeletedOnDeviceAt != null)
-            .Select(f => f.Id)
-            .ToListAsync(ct);
+            .ToDictionaryAsync(f => f.Id, f => f.RelativePath, ct);
         var cloudOnly = await db.CloudObjects.AsNoTracking().Where(o => o.DeviceId == deviceId).ToListAsync(ct);
         result.AddRange(cloudOnly
             .Where(o => !known.Contains(o.FileId))
-            .Select(o => CloudOnlyDto(o, tombstoned.Contains(o.FileId))));
+            .Select(o => CloudOnlyDto(o, tombstoned.GetValueOrDefault(o.FileId))));
         return result.OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToList();
     }
 
-    private static DeviceFileDto CloudOnlyDto(CloudObject o, bool deletedOnDevice) => new(
-        o.FileId, o.Filename, deletedOnDevice ? o.Filename : $"cloud/{o.Filename}", o.SizeBytes, MimeTypes.Guess(o.Filename), o.LastModifiedAt,
+    /// <param name="previousPath">Relative path the file had on the device before it was deleted there, if any.</param>
+    private static DeviceFileDto CloudOnlyDto(CloudObject o, string? previousPath) => new(
+        o.FileId, o.Filename, previousPath ?? $"cloud/{o.Filename}", o.SizeBytes, MimeTypes.Guess(o.Filename), o.LastModifiedAt,
         false, "cloud-only", SyncStatuses.Synced, null, o.SizeBytes, 1, o.Key, o.LastSeenAt, null, o.LastSeenAt, null,
         null, FileLocations.Cloud);
 
