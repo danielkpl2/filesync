@@ -10,6 +10,8 @@ export interface FileStatusView {
   progress?: number;
   /** Whether the user can start (or resume/retry) this upload manually. */
   canUpload: boolean;
+  /** Needs a conflict resolution choice. */
+  conflict?: boolean;
 }
 
 export interface StatusContext {
@@ -19,6 +21,8 @@ export interface StatusContext {
   direction?: SyncDirection;
   /** File currently transferring, if any. */
   activeFileId: string | null;
+  /** Files changed on both the device and in the cloud since the last sync. */
+  conflicts?: ReadonlySet<string>;
 }
 
 const percent = (f: LocalFile) => (f.sizeBytes > 0 ? Math.min(1, f.uploadedBytes / f.sizeBytes) : 0);
@@ -27,6 +31,9 @@ const percent = (f: LocalFile) => (f.sizeBytes > 0 ? Math.min(1, f.uploadedBytes
 export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusView {
   if (file.downloadPending) return { status: "downloading", label: "↓ Downloading", canUpload: false };
   if (!file.isPresentLocally) return { status: "missing", label: "⚠ Missing on device", canUpload: false };
+  if (ctx.conflicts?.has(file.id)) {
+    return { status: "failed", label: "⚠ Conflict: changed on this device and in the cloud", canUpload: false, conflict: true };
+  }
   if (file.localStatus === "completed") return { status: "synced", label: "✓ Synced", canUpload: false };
   if (file.localStatus === "failed") {
     return { status: "failed", label: `! Failed${file.lastError ? `: ${file.lastError}` : ""}`, canUpload: true };

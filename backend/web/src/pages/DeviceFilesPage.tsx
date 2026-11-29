@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type DeviceFile, type SyncStatus } from "../api";
+import { uploadToCloud } from "../cloudUpload";
 import { CloudUploadPanel } from "../components/CloudUploadPanel";
 import { DeleteFileDialog } from "../components/DeleteFileDialog";
 import { FileCountsView } from "../components/FileCountsView";
@@ -30,6 +31,16 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
   if (!data) return <p>{error ? `Error: ${error}` : "Loading…"}</p>;
   const { device, files } = data;
   const visible = filter === "all" ? files : files.filter((f) => f.syncStatus === filter);
+
+  async function replace(f: DeviceFile, file: File) {
+    if (!window.confirm(`Replace the cloud copy of ${f.filename} with ${file.name}? The device downloads the new version (or reports a conflict if it changed there too).`)) return;
+    try {
+      await uploadToCloud(device.id, file, () => {}, undefined, f.id);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e));
+    }
+    await refresh();
+  }
 
   async function verify(f: DeviceFile) {
     const result = await api.verifyFile(device.id, f.id);
@@ -114,7 +125,7 @@ export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
             </thead>
             <tbody>
               {visible.map((f) => (
-                <FileRow key={f.id} file={f} onDelete={() => setDeleting(f)} onVerify={() => verify(f)} />
+                <FileRow key={f.id} file={f} onDelete={() => setDeleting(f)} onVerify={() => verify(f)} onReplace={(file) => replace(f, file)} />
               ))}
             </tbody>
           </table>
@@ -147,13 +158,28 @@ function cloudCell(f: DeviceFile) {
   return f.cloudDeletedAt ? "Deleted" : "No";
 }
 
-function FileRow({ file: f, onDelete, onVerify }: { file: DeviceFile; onDelete: () => void; onVerify: () => void }) {
+function FileRow({
+  file: f,
+  onDelete,
+  onVerify,
+  onReplace,
+}: {
+  file: DeviceFile;
+  onDelete: () => void;
+  onVerify: () => void;
+  onReplace: (file: File) => void;
+}) {
   return (
     <tr>
       <td>
         <div>{f.filename}</div>
         <div className="muted small">{f.relativePath}</div>
         {f.lastError && <div className="error small">{f.lastError}</div>}
+        {f.conflict ? (
+          <div className="warning-text small">⚠ Conflict: changed on the device and in the cloud</div>
+        ) : f.cloudChanged ? (
+          <div className="muted small">Cloud copy changed; the device will download it</div>
+        ) : null}
       </td>
       <td>{formatBytes(f.sizeBytes)}</td>
       <td title={f.deleteOnDeviceRequestedAt ? `Requested ${formatDateTime(f.deleteOnDeviceRequestedAt)}; the device deletes it when it next syncs` : undefined}>
@@ -170,6 +196,20 @@ function FileRow({ file: f, onDelete, onVerify }: { file: DeviceFile; onDelete: 
             title={f.cloudVerifiedAt ? `Last verified ${formatDateTime(f.cloudVerifiedAt)}` : undefined}>
             Verify
           </button>
+        )}
+        {f.cloudObjectKey && (
+          <label className="button-like secondary small" aria-label={`Replace ${f.filename} in the cloud`}>
+            Replace…
+            <input
+              type="file"
+              hidden
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = "";
+                if (picked) onReplace(picked);
+              }}
+            />
+          </label>
         )}
         <button type="button" className="secondary small" onClick={onDelete} aria-label={`Delete ${f.filename}`}>
           Delete…

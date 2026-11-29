@@ -31,6 +31,7 @@ function setup(
     apiBaseUrl: "http://api",
     syncMode: "manual",
     connectivityPolicy: "wifi-only", syncDirection: "upload-only",
+    conflictPolicy: "ask",
     lastManifestSync: null,
   };
   const api = {

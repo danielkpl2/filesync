@@ -26,6 +26,8 @@ export interface UploadCoordinatorDeps {
   /** Called whenever upload state changes, so the UI can refresh. */
   onChange(): void;
   onAuthLost?(): void;
+  /** Changed on both sides (from the last report): never uploaded automatically, only when the user chooses. */
+  inConflict?(fileId: string): boolean;
   /** Consecutive failures before a file is marked failed. */
   maxAttempts?: number;
   setTimer?(fn: () => void, ms: number): unknown;
@@ -156,6 +158,7 @@ export class UploadCoordinator implements TransferListener {
     const candidates = (await this.deps.files.live())
       .filter((f) => isUploadEligible(f, settings.syncMode, settings.syncDirection))
       .filter((f) => !(f.localStatus === "failed" && this.failedThisSession.has(f.id)))
+      .filter((f) => f.uploadRequested || !this.deps.inConflict?.(f.id))
       // Explicit requests first, then resume partially uploaded files, then oldest first.
       .sort((a, b) => Number(b.uploadRequested) - Number(a.uploadRequested) || Number(b.uploadJobId !== null) - Number(a.uploadJobId !== null) || a.createdAt - b.createdAt);
     const next = candidates[0];
@@ -314,6 +317,7 @@ export class UploadCoordinator implements TransferListener {
     if (transferBlock(settings.connectivityPolicy, this.deps.getNetwork()) !== null) return summary;
     const files = (await this.deps.files.live())
       .filter((f) => isUploadEligible(f, settings.syncMode, settings.syncDirection) && f.localStatus !== "failed")
+      .filter((f) => f.uploadRequested || !this.deps.inConflict?.(f.id))
       .sort((x, y) => Number(y.uploadJobId !== null) - Number(x.uploadJobId !== null) || x.createdAt - y.createdAt);
 
     for (const file of files) {

@@ -77,6 +77,12 @@ export interface BackendFileState {
   location?: "device" | "cloud" | "both";
   /** Dashboard asked this device to delete its local copy. */
   deleteOnDeviceRequestedAt?: string | null;
+  /** The cloud copy changed since this device last synced the file. */
+  cloudChanged?: boolean;
+  localChanged?: boolean;
+  /** Changed on both sides: never transferred automatically. */
+  conflict?: boolean;
+  cloudModifiedAt?: string | null;
 }
 
 interface TokenResponse {
@@ -191,6 +197,14 @@ export class ApiClient {
     return this.request<{ fileId: string; url: string; expiresAt: string; sizeBytes: number; etag: string | null; filename: string; relativePath: string }>(
       "POST",
       `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/download`,
+    );
+  }
+
+  /** Conflict resolution "keep both": the backend copies the cloud version to "name (cloud copy).ext". */
+  keepBoth(deviceId: string, fileId: string) {
+    return this.request<{ copyFileId: string; copyFilename: string }>(
+      "POST",
+      `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/keep-both`,
     );
   }
 

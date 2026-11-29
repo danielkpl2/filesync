@@ -1,13 +1,14 @@
 import { useNetworkState } from "expo-network";
 import { runBackgroundSyncForTesting } from "@/background/syncTask";
 import { Alert, ScrollView, Text } from "react-native";
-import { Button, Card, colors, Row, styles as ui } from "@/components/ui";
+import { Button, Card, colors, Row, Segmented, styles as ui } from "@/components/ui";
 import { appVersion, platform } from "@/lib/config";
 import { connectivityLabel, networkKind, networkLabel, syncModeLabel } from "@/lib/syncPolicy";
+import type { ConflictPolicy } from "@/lib/types";
 import { useApp } from "@/state/AppProvider";
 
 export default function SettingsScreen() {
-  const { settings, lastReport, signOut, executor } = useApp();
+  const { settings, lastReport, signOut, executor, setConflictPolicy } = useApp();
   const network = networkKind(useNetworkState());
   const s = settings!;
 
@@ -31,6 +32,22 @@ export default function SettingsScreen() {
         <Row label="Platform" value={platform === "ios" ? "iOS" : "Android"} />
         <Row label="App version" value={appVersion} />
         <Row label="Device ID" value={s.deviceId} />
+      </Card>
+      <Card>
+        <Text style={ui.sectionTitle}>When a file changed on both sides</Text>
+        <Segmented<ConflictPolicy>
+          label="Conflict handling"
+          value={s.conflictPolicy}
+          onChange={(p) => void setConflictPolicy(p)}
+          options={[
+            { value: "ask", label: "Ask" },
+            { value: "keep-both", label: "Keep both" },
+            { value: "newest", label: "Newest wins" },
+          ]}
+        />
+        <Text style={[ui.muted, { fontSize: 12 }]}>
+          Applies with two-way or to-device syncing. Keep both saves the cloud version as a separate “(cloud copy)” file.
+        </Text>
       </Card>
       <Card>
         <Text style={ui.sectionTitle}>Sync</Text>

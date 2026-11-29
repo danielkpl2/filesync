@@ -11,7 +11,7 @@ import { normalizeApiUrl } from "@/lib/settings";
 import type { ReportResult } from "@/lib/syncEngine";
 import { networkKind, type NetworkKind } from "@/lib/syncPolicy";
 import { formatBytes, type TestFileKind } from "@/lib/testFiles";
-import type { ConnectivityPolicy, LocalFile, Settings, SyncDirection, SyncMode } from "@/lib/types";
+import type { ConflictChoice, ConflictPolicy, ConnectivityPolicy, LocalFile, Settings, SyncDirection, SyncMode } from "@/lib/types";
 import type { UploadStatus } from "@/lib/uploadCoordinator";
 
 /** Periodic inventory report while the app is in the foreground. */
@@ -42,6 +42,10 @@ interface AppContextValue {
   setSyncMode(mode: SyncMode): Promise<void>;
   setConnectivityPolicy(policy: ConnectivityPolicy): Promise<void>;
   setSyncDirection(direction: SyncDirection): Promise<void>;
+  setConflictPolicy(policy: ConflictPolicy): Promise<void>;
+  /** IDs of files changed on both sides since the last sync. */
+  conflicts: ReadonlySet<string>;
+  resolveConflict(fileId: string, choice: ConflictChoice): Promise<void>;
   /** IDs of cloud-only files currently downloading. */
   downloading: ReadonlySet<string>;
   /** Downloads cloud-only files one after another; returns error messages for any that failed. */
@@ -67,6 +71,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [cloudOnly, setCloudOnly] = useState<BackendFileState[]>([]);
+  const [conflicts, setConflicts] = useState<ReadonlySet<string>>(new Set());
   const [network, setNetwork] = useState<NetworkKind>("none");
   const [upload, setUpload] = useState<UploadStatus | null>(null);
   const [executor, setExecutor] = useState<{ name: string; runsInBackground: boolean } | null>(null);
@@ -97,6 +102,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setFiles(live);
     const liveIds = new Set(live.map((f) => f.id));
     setCloudOnly(s.engine.remoteFiles().filter((r) => r.location === "cloud" && !liveIds.has(r.id)));
+    setConflicts(new Set(s.engine.remoteFiles().filter((r) => r.conflict).map((r) => r.id)));
     setUpload(s.uploads.status());
   }, []);
 
@@ -264,6 +270,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setSyncMode = useCallback((mode: SyncMode) => changeSetting("syncMode", mode), [changeSetting]);
   const setConnectivityPolicy = useCallback((policy: ConnectivityPolicy) => changeSetting("connectivityPolicy", policy), [changeSetting]);
   const setSyncDirection = useCallback((direction: SyncDirection) => changeSetting("syncDirection", direction), [changeSetting]);
+  const setConflictPolicy = useCallback(
+    async (policy: ConflictPolicy) => {
+      await updateSetting("conflictPolicy", policy);
+      await refresh();
+    },
+    [updateSetting, refresh],
+  );
+  const resolveConflict = useCallback(
+    async (fileId: string, choice: ConflictChoice) => {
+      await services.current?.downloads.resolve(fileId, choice);
+      await refresh();
+    },
+    [refresh],
+  );
 
   const downloadFiles = useCallback(
     async (fileIds: string[]) => {
@@ -375,6 +395,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSyncMode,
       setConnectivityPolicy,
       setSyncDirection,
+      setConflictPolicy,
+      conflicts,
+      resolveConflict,
       downloading,
       downloadFiles,
       deleteCloudOnly,
@@ -384,7 +407,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       uploadFiles,
       deleteFile,
     }),
-    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, downloading, downloadFiles, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
+    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, setConflictPolicy, conflicts, resolveConflict, downloading, downloadFiles, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

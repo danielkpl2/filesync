@@ -50,6 +50,7 @@ function setup(opts: { remote?: BackendFileState[]; local?: LocalFile[]; setting
     syncMode: "auto",
     connectivityPolicy: "wifi-only",
     syncDirection: "two-way",
+    conflictPolicy: "ask",
     lastManifestSync: null,
     ...opts.settings,
   };
@@ -65,6 +66,7 @@ function setup(opts: { remote?: BackendFileState[]; local?: LocalFile[]; setting
         filename: `${id}.pdf`,
         relativePath: `cloud/${id}.pdf`,
       })),
+      keepBoth: jest.fn(async (_d: string, id: string) => ({ copyFileId: `${id}-copy`, copyFilename: `${id} (cloud copy).pdf` })),
     },
     files: {
       all: async () => [...rows.values()],
@@ -80,6 +82,7 @@ function setup(opts: { remote?: BackendFileState[]; local?: LocalFile[]; setting
     remoteFiles: () => opts.remote ?? [],
     requestRefresh: refresh,
     onChange: () => undefined,
+    requestUpload: jest.fn(async () => undefined),
     now: () => 1,
   };
   const coordinator = new DownloadCoordinator(deps);
@@ -168,5 +171,39 @@ describe("DownloadCoordinator", () => {
     const { coordinator, deps } = setup({ remote: [remote("web-1")] });
     deps.api.downloadUrl = jest.fn(async () => Promise.reject(new NetworkError("offline")));
     expect(await coordinator.request(["web-1"])).toEqual(["Cannot reach the server."]);
+  });
+
+  it("updates a local file that changed in the cloud only, keeping the old version in place until done", async () => {
+    const local = { id: "f1", relativePath: "cloud/f1.pdf", deletedAt: null, isPresentLocally: true, downloadPending: false, sizeBytes: 50, modifiedAt: 7, createdAt: 1 } as LocalFile;
+    const { coordinator, executor, rows } = setup({ remote: [remote("f1", { location: "both", cloudChanged: true })], local: [local] });
+    expect(await coordinator.sweep()).toBe(1);
+    expect(executor.queued[0].fileId).toBe("f1");
+    expect(rows.get("f1")).toMatchObject({ downloadPending: true, isPresentLocally: true, sizeBytes: 50, modifiedAt: 7, uploadedBytes: 100 });
+  });
+
+  it("leaves conflicts alone under the Ask policy", async () => {
+    const local = { id: "f1", relativePath: "cloud/f1.pdf", deletedAt: null, isPresentLocally: true, downloadPending: false } as LocalFile;
+    const { coordinator, executor, deps } = setup({ remote: [remote("f1", { location: "both", cloudChanged: true, localChanged: true, conflict: true })], local: [local] });
+    expect(await coordinator.sweep()).toBe(0);
+    expect(executor.queued).toHaveLength(0);
+    expect(deps.requestUpload).not.toHaveBeenCalled();
+  });
+
+  it("resolves keep-both: downloads the cloud copy as a new file and uploads the local version", async () => {
+    const local = { id: "f1", relativePath: "cloud/f1.pdf", deletedAt: null, isPresentLocally: true, downloadPending: false } as LocalFile;
+    const { coordinator, executor, deps } = setup({ remote: [remote("f1", { location: "both", conflict: true })], local: [local] });
+    await coordinator.resolve("f1", "keep-both");
+    expect(deps.api.keepBoth).toHaveBeenCalledWith("dev", "f1");
+    expect(executor.queued.map((q) => q.fileId)).toEqual(["f1-copy"]);
+    expect(deps.requestUpload).toHaveBeenCalledWith(["f1"]);
+  });
+
+  it("applies Newest wins automatically", async () => {
+    const local = { id: "f1", relativePath: "cloud/f1.pdf", deletedAt: null, isPresentLocally: true, downloadPending: false, modifiedAt: 1000 } as LocalFile;
+    const r = remote("f1", { location: "both", conflict: true, cloudChanged: true, localChanged: true, cloudModifiedAt: new Date(5000).toISOString() });
+    const { coordinator, executor } = setup({ remote: [r], local: [local], settings: { conflictPolicy: "newest" } });
+    await coordinator.sweep();
+    // Cloud is newer: its version is downloaded over the local one.
+    expect(executor.queued.map((q) => q.fileId)).toEqual(["f1"]);
   });
 });

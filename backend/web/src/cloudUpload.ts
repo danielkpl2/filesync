@@ -17,11 +17,14 @@ export async function uploadToCloud(
   file: File,
   onProgress: (fraction: number) => void,
   put: PutPart = defaultPut,
+  /** Replace this existing file's cloud copy with a new version (the device then sees it as changed in the cloud). */
+  replaceFileId?: string,
 ): Promise<CloudUpload> {
   const upload = await api.createCloudUpload(deviceId, {
     filename: file.name,
     sizeBytes: file.size,
     mimeType: file.type || "application/octet-stream",
+    ...(replaceFileId ? { fileId: replaceFileId } : {}),
   });
   const parts = [...(upload.parts ?? [])];
   let sent = 0;

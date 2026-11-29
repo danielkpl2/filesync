@@ -2,6 +2,9 @@ export type SyncMode = "auto" | "manual";
 export type ConnectivityPolicy = "wifi-only" | "wifi-and-cellular";
 /** Which way this device syncs with its own cloud area (design spec 20.0). */
 export type SyncDirection = "upload-only" | "download-only" | "two-way";
+/** What to do when a file changed on both the device and in the cloud since the last sync (spec 20.0). */
+export type ConflictPolicy = "ask" | "keep-both" | "newest";
+export type ConflictChoice = "keep-device" | "keep-cloud" | "keep-both";
 
 /** Local sync state of a file, also reported to the backend in the manifest. */
 export type LocalStatus = "queued" | "uploading" | "completed" | "failed";
@@ -44,6 +47,7 @@ export interface Settings {
   syncMode: SyncMode;
   connectivityPolicy: ConnectivityPolicy;
   syncDirection: SyncDirection;
+  conflictPolicy: ConflictPolicy;
   /** Milliseconds since epoch of the last successful complete manifest report. */
   lastManifestSync: number | null;
 }
@@ -51,3 +55,4 @@ export interface Settings {
 export const SYNC_MODES: readonly SyncMode[] = ["auto", "manual"];
 export const CONNECTIVITY_POLICIES: readonly ConnectivityPolicy[] = ["wifi-only", "wifi-and-cellular"];
 export const SYNC_DIRECTIONS: readonly SyncDirection[] = ["upload-only", "download-only", "two-way"];
+export const CONFLICT_POLICIES: readonly ConflictPolicy[] = ["ask", "keep-both", "newest"];

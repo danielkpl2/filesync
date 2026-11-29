@@ -61,9 +61,10 @@ export function diffInventory(
         createdAt: now,
         updatedAt: now,
       });
-    } else if (file.downloadPending) {
+    } else if (file.downloadPending && (!file.isPresentLocally || file.modifiedAt !== s.modifiedAt)) {
       // A download finished (possibly while the app wasn't running): adopt the file as synced under the cloud ID.
-      const complete = file.sizeBytes === s.sizeBytes;
+      // For downloads, uploadedBytes holds the expected size of the incoming version.
+      const complete = file.uploadedBytes === s.sizeBytes;
       changes.changed.push({
         ...file,
         sizeBytes: s.sizeBytes,
@@ -75,6 +76,8 @@ export function diffInventory(
         lastError: null,
         updatedAt: now,
       });
+    } else if (file.downloadPending) {
+      // Updating an existing file from the cloud: the old version is still in place until the download finishes.
     } else if (file.sizeBytes !== s.sizeBytes || (s.modifiedAt !== null && file.modifiedAt !== s.modifiedAt)) {
       changes.changed.push({
         ...file,

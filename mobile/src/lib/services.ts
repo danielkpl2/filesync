@@ -90,6 +90,7 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
     requestReport: (): Promise<unknown> => engine.scanAndReport(),
     onChange: hooks.onChange,
     onAuthLost: hooks.onAuthLost,
+    inConflict: (fileId) => engine.remoteFiles().some((r) => r.id === fileId && r.conflict),
   });
   const downloadExecutor = BackgroundUploader
     ? new NativeDownloadExecutor(BackgroundUploader as unknown as NativeDownloadPort)
@@ -105,6 +106,7 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
     remoteFiles: () => engine.remoteFiles(),
     requestRefresh: () => engine.scanAndReport(),
     onChange: hooks.onChange,
+    requestUpload: (ids) => uploads.requestUpload(ids),
   });
   return { api, engine, files, settingsRepo, uploads, downloads, executor, initialSettings };
 }

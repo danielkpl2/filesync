@@ -111,6 +111,22 @@ describe("DeviceFilesPage", () => {
     expect(within(screen.getByText("notes.pdf").closest("tr")!).getByText("No (cloud only)")).toBeInTheDocument();
   });
 
+  it("flags conflicts and changed cloud copies, and offers Replace for files in the cloud", async () => {
+    mockFetch({
+      "GET /api/devices/device-1": { body: device() },
+      "GET /api/devices/device-1/files": {
+        body: [
+          file({ id: "x", filename: "both.doc", cloudObjectKey: "k1", conflict: true, cloudChanged: true, localChanged: true }),
+          file({ id: "y", filename: "cloud.doc", cloudObjectKey: "k2", cloudChanged: true }),
+        ],
+      },
+    });
+    render(<DeviceFilesPage deviceId="device-1" />);
+    expect(await screen.findByText(/Conflict: changed on the device and in the cloud/)).toBeInTheDocument();
+    expect(within(screen.getByText("cloud.doc").closest("tr")!).getByText(/the device will download it/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Replace both.doc in the cloud")).toBeInTheDocument();
+  });
+
   it("shows pending device deletions", async () => {
     mockFetch({
       "GET /api/devices/device-1": { body: device() },

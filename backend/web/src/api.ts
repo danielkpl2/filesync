@@ -47,6 +47,9 @@ export interface DeviceFile {
   deleteOnDeviceRequestedAt?: string | null;
   /** "device", "cloud" or "both". */
   location?: "device" | "cloud" | "both";
+  cloudChanged?: boolean;
+  localChanged?: boolean;
+  conflict?: boolean;
 }
 
 export interface DashboardSummary {
@@ -148,7 +151,7 @@ export const api = {
     request<VerifyResult>("POST", `/api/devices/${encodeURIComponent(deviceId)}/files/${encodeURIComponent(fileId)}/verify`),
   storage: () => request<StorageStatus>("GET", "/api/storage"),
   abortOrphanUpload: (key: string, uploadId: string) => request<void>("POST", "/api/storage/multipart-uploads/abort", { key, uploadId }),
-  createCloudUpload: (deviceId: string, file: { filename: string; sizeBytes: number; mimeType: string }) =>
+  createCloudUpload: (deviceId: string, file: { filename: string; sizeBytes: number; mimeType: string; fileId?: string }) =>
     request<CloudUpload>("POST", `/api/devices/${encodeURIComponent(deviceId)}/cloud-uploads`, file),
   completeCloudUpload: (id: string) => request<CloudUpload>("POST", `/api/cloud-uploads/${encodeURIComponent(id)}/complete`),
   abortCloudUpload: (id: string) => request<CloudUpload>("POST", `/api/cloud-uploads/${encodeURIComponent(id)}/abort`),

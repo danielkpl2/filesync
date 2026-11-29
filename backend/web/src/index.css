@@ -340,3 +340,20 @@ input {
 .success {
   color: #15803d;
 }
+
+.button-like {
+  display: inline-block;
+  font: inherit;
+  border-radius: 6px;
+  border: 1px solid #1d4ed8;
+  background: #fff;
+  color: #1d4ed8;
+  cursor: pointer;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.85rem;
+  margin-left: 0.4rem;
+}
+
+.warning-text {
+  color: #b45309;
+}

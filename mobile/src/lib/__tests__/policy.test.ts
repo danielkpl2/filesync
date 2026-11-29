@@ -46,6 +46,7 @@ describe("parseSettings", () => {
       syncMode: "manual",
       connectivityPolicy: "wifi-only",
       syncDirection: "upload-only",
+      conflictPolicy: "ask",
       lastManifestSync: null,
     });
   });

@@ -38,9 +38,16 @@ export default function SyncScreen() {
     () =>
       app.files.map((file) => ({
         file,
-        view: describeFile(file, { policy: settings.connectivityPolicy, network, mode: settings.syncMode, direction: settings.syncDirection, activeFileId }),
+        view: describeFile(file, {
+          policy: settings.connectivityPolicy,
+          network,
+          mode: settings.syncMode,
+          direction: settings.syncDirection,
+          activeFileId,
+          conflicts: app.conflicts,
+        }),
       })),
-    [app.files, settings.connectivityPolicy, settings.syncMode, settings.syncDirection, network, activeFileId],
+    [app.files, settings.connectivityPolicy, settings.syncMode, settings.syncDirection, network, activeFileId, app.conflicts],
   );
   const counts = countByStatus(rows.map((r) => r.view));
   const uploadable = rows.filter((r) => r.view.canUpload && r.file.localStatus !== "failed").map((r) => r.file.id);
@@ -56,6 +63,20 @@ export default function SyncScreen() {
   async function download(ids: string[]) {
     const errors = await app.downloadFiles(ids);
     if (errors.length > 0) Alert.alert("Some downloads failed", errors.join("\n"));
+  }
+
+  function confirmResolve(file: LocalFile) {
+    const resolve = (choice: "keep-device" | "keep-cloud" | "keep-both") => () => void run(() => app.resolveConflict(file.id, choice));
+    Alert.alert(
+      `${file.filename} changed on both sides`,
+      "Keep this device's version (uploaded over the cloud copy), the cloud version (downloaded over this one), or both (the cloud version is saved as a copy).",
+      [
+        { text: "Keep this device's", onPress: resolve("keep-device") },
+        { text: "Keep cloud's", onPress: resolve("keep-cloud") },
+        { text: "Keep both", onPress: resolve("keep-both") },
+      ],
+      { cancelable: true },
+    );
   }
 
   function confirmDeleteCloudOnly(fileId: string, name: string) {
@@ -244,6 +265,7 @@ export default function SyncScreen() {
             </View>
           )}
           <View style={styles.rowActions}>
+            {view.conflict && <Button title="Resolve…" onPress={() => confirmResolve(file)} />}
             {view.canUpload && (
               <Button
                 title={file.localStatus === "failed" ? "Retry" : view.progress !== undefined ? "Resume" : "Upload"}

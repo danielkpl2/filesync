@@ -2,7 +2,7 @@ import { NetworkError, type ApiClient, type BackendFileState } from "./api";
 import { mimeTypeFor } from "./mime";
 import { transferBlock, type NetworkKind } from "./syncPolicy";
 import type { DownloadExecutor, DownloadListener, PartFailure } from "./transfer";
-import type { LocalFile, Settings } from "./types";
+import type { ConflictChoice, LocalFile, Settings } from "./types";
 
 /** Free space kept in reserve when downloading (same margin as test-file generation). */
 export const DOWNLOAD_SPACE_MARGIN = 200 * 1024 * 1024;
@@ -16,7 +16,7 @@ export interface DownloadFilesPort {
 }
 
 export interface DownloadCoordinatorDeps {
-  api: Pick<ApiClient, "downloadUrl">;
+  api: Pick<ApiClient, "downloadUrl" | "keepBoth">;
   files: DownloadFilesPort;
   executor: DownloadExecutor;
   getSettings(): Settings;
@@ -28,6 +28,8 @@ export interface DownloadCoordinatorDeps {
   /** Rescan + report: picks up finished downloads (the scan adopts them under the cloud ID). */
   requestRefresh(): Promise<unknown>;
   onChange(): void;
+  /** Forces an upload of local files (conflict resolution "keep device"). */
+  requestUpload?(fileIds: string[]): Promise<void>;
   now?: () => number;
 }
 
@@ -97,11 +99,26 @@ export class DownloadCoordinator implements DownloadListener {
     if (s.syncMode !== "auto" || s.syncDirection === "upload-only") return 0;
     if (transferBlock(s.connectivityPolicy, this.deps.getNetwork()) !== null) return 0;
     const local = new Map((await this.deps.files.all()).map((f) => [f.id, f]));
-    const candidates = this.deps.remoteFiles().filter((r) => r.location === "cloud" && !local.has(r.id) && !this.errors.has(r.id));
+    const remote = this.deps.remoteFiles();
+    // Conflicts are resolved automatically only when the policy says so.
+    if (s.conflictPolicy !== "ask") {
+      for (const r of remote.filter((r) => r.conflict && local.get(r.id)?.downloadPending === false)) {
+        await this.resolve(r.id, s.conflictPolicy === "keep-both" ? "keep-both" : this.newest(r, local.get(r.id)!)).catch(
+          (e) => void this.errors.set(r.id, e instanceof Error ? e.message : String(e)),
+        );
+      }
+    }
+    const isNew = (r: BackendFileState) => r.location === "cloud" && !local.has(r.id);
+    // Changed in the cloud only (e.g. replaced from the dashboard) and unchanged here: update the local copy.
+    const isUpdate = (r: BackendFileState) => {
+      const f = local.get(r.id);
+      return !!r.cloudChanged && !r.localChanged && !r.conflict && !!f && f.deletedAt === null && f.isPresentLocally && !f.downloadPending;
+    };
+    const candidates = remote.filter((r) => (isNew(r) || isUpdate(r)) && !this.errors.has(r.id));
     let started = 0;
     for (const ref of candidates) {
       try {
-        await this.enqueue(ref);
+        await this.enqueue(ref, false, isUpdate(ref));
         started++;
       } catch (e) {
         this.errors.set(ref.id, e instanceof Error ? e.message : String(e));
@@ -119,6 +136,34 @@ export class DownloadCoordinator implements DownloadListener {
       const ref = this.deps.remoteFiles().find((r) => r.id === t.fileId);
       if (ref) await this.enqueue(ref, true).catch(() => undefined);
     }
+  }
+
+  /**
+   * Resolves a conflict (changed on both sides):
+   * - keep-device: upload the local version over the cloud one;
+   * - keep-cloud: download the cloud version over the local one;
+   * - keep-both: the backend copies the cloud version to "name (cloud copy).ext", which is downloaded as a new file,
+   *   and the local version is uploaded over the original.
+   */
+  async resolve(fileId: string, choice: ConflictChoice) {
+    const ref = this.deps.remoteFiles().find((r) => r.id === fileId);
+    if (!ref) throw new DownloadError("File not found in the cloud");
+    if (choice === "keep-cloud") {
+      await this.enqueue(ref, true, true);
+    } else {
+      if (choice === "keep-both") {
+        const copy = await this.deps.api.keepBoth(this.deps.getSettings().deviceId, fileId);
+        await this.enqueue({ ...ref, id: copy.copyFileId, filename: copy.copyFilename, location: "cloud", cloudChanged: false, conflict: false });
+      }
+      await this.deps.requestUpload?.([fileId]);
+    }
+    this.deps.onChange();
+  }
+
+  /** "Newest wins": compares the local modification time with the cloud object's. */
+  private newest(r: BackendFileState, local: LocalFile): ConflictChoice {
+    const cloud = r.cloudModifiedAt ? Date.parse(r.cloudModifiedAt) : 0;
+    return (local.modifiedAt ?? 0) >= cloud ? "keep-device" : "keep-cloud";
   }
 
   async cancel(fileId: string) {
@@ -158,10 +203,11 @@ export class DownloadCoordinator implements DownloadListener {
     return (await this.deps.files.all()).filter((f) => f.downloadPending).reduce((sum, f) => sum + f.sizeBytes, 0);
   }
 
-  private async enqueue(ref: BackendFileState, replace = false) {
+  /** @param update Replace the existing local copy with the cloud version (it stays in place until done). */
+  private async enqueue(ref: BackendFileState, replace = false, update = false) {
     const existing = await this.deps.files.get(ref.id);
     if (existing?.downloadPending && !replace) return;
-    if (existing && existing.deletedAt === null && existing.isPresentLocally) return; // already on the device
+    if (!update && existing && existing.deletedAt === null && existing.isPresentLocally) return; // already on the device
 
     const needed = ref.sizeBytes + DOWNLOAD_SPACE_MARGIN + (replace ? 0 : await this.pendingBytes());
     if (this.deps.freeSpace() < needed) throw new DownloadError(`Not enough space to download ${ref.filename ?? "this file"}.`);
@@ -180,15 +226,17 @@ export class DownloadCoordinator implements DownloadListener {
     if (clash) throw new DownloadError(`A different file already exists at ${info.relativePath}.`);
 
     const now = (this.deps.now ?? Date.now)();
+    const present = update && !!existing?.isPresentLocally;
     await this.deps.files.save({
       id: ref.id,
       relativePath: info.relativePath,
       filename: info.filename,
-      sizeBytes: info.sizeBytes,
+      // While updating, size/mtime describe the old version still on disk, so the scan notices when it's replaced.
+      sizeBytes: present ? existing!.sizeBytes : info.sizeBytes,
       mimeType: mimeTypeFor(info.filename),
-      modifiedAt: null,
+      modifiedAt: present ? existing!.modifiedAt : null,
       checksumSha256: null,
-      isPresentLocally: false,
+      isPresentLocally: present,
       localStatus: "completed",
       uploadedBytes: info.sizeBytes,
       uploadJobId: null,
