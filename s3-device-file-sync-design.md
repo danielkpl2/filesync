@@ -8,6 +8,20 @@
 
 The initial implementation is one-way synchronisation (device → cloud), with two-way synchronisation (device ↔ cloud) described as a subsequent extension.
 
+## Implementation progress
+
+Progress is also recorded next to the relevant sections as `> **Status:**` notes.
+
+| Phase | Status | Notes |
+| --- | --- | --- |
+| Phase 1 — Backend foundation | **Done** (2026-11-29) | API, auth, inventory, multipart uploads, dashboard (login, devices, device files), 71 backend + 19 dashboard tests; verified end-to-end against the real S3 bucket. |
+| Phase 2 — Mobile app foundation | Not started | |
+| Phase 3 — Foreground multipart uploads | Not started | Backend side of the upload flow is already done in Phase 1. |
+| Phase 4 — Background uploads | Not started | |
+| Phase 5 — Dashboard and reconciliation polish | Partly done early | Device detail page, status filters, progress, stale indicators and device revocation already exist. |
+
+Run tests: `cd backend && dotnet test` · `cd backend/web && npm test`. Simulate a device without the app: `backend/scripts/simulate-device.py` (see section 24.2).
+
 ---
 
 ## 1. Overview
@@ -187,6 +201,8 @@ The initial development password is:
 This is a development placeholder and must be changed before exposing the service to a network or the internet.
 
 ### Authentication flow
+
+> **Status: Implemented in Phase 1** (`backend/FileSync.Api/Auth/`). Dashboard cookie is `filesync_session` (HttpOnly, SameSite=Strict, Secure on HTTPS). Device access tokens are additionally checked against the database on every request, so revocation takes effect immediately rather than at the next refresh. Login and device-login are rate limited per IP (`LOGIN_RATE_LIMIT_PER_MINUTE`, default 10); refresh is limited to 60/min. `TOKEN_GENERATION` is implemented: bumping it invalidates all device tokens and dashboard sessions.
 
 The shared password must be entered in both the mobile app and the web dashboard before either can access anything. After that, the two clients hold different credentials, because their needs differ: the dashboard is used interactively, while the mobile app must keep working in the background long after the user typed the password.
 
@@ -508,6 +524,8 @@ A database record alone must never be treated as proof that the physical file st
 
 ## 8. Device inventory reporting
 
+> **Status: Backend implemented in Phase 1** (`ManifestService`). Request shape: `{ scanId, isFinalBatch, syncMode, connectivityPolicy, files[] }`, with at most 1000 files per batch. Batches of one scan share a `scanId` and the final batch must be sent last. Only the final batch marks files not seen in that scan as absent, so partial manifests never imply deletion. Upserts are idempotent. Device-reported `completed` is stored but never treated as synced without S3 verification. Tombstone handling for explicit deletions comes with section 17.
+
 This is an important part of the architecture.
 
 The app should periodically report its local file inventory to the backend.
@@ -597,6 +615,16 @@ For example, a device might report that a file has completed uploading, but the 
 
 ### Suggested API endpoints
 
+> **Status: Phase 1 implemented the auth, device, upload and dashboard summary endpoints below.** Differences from this list:
+> - `GET /api/health` added (public, no S3 call).
+> - `GET /api/auth/me` added (dashboard session check).
+> - `GET /api/dashboard/devices` and `/api/dashboard/devices/{deviceId}/files` were folded into `GET /api/devices` and `GET /api/devices/{deviceId}/files`, which the dashboard may call for any device and a device only for itself.
+> - `POST /api/uploads/{jobId}/status` (in-flight progress reported by the device) is not implemented yet; planned for Phase 3.
+> - `GET /api/dashboard/buckets/...` (S3 browser, section 16) and the deletion/command endpoints (section 17) are not implemented yet.
+> - `POST /api/uploads/{jobId}/parts/{partNo}/ack` re-derives progress from S3 `ListParts` rather than trusting the client's report.
+> - `POST /api/uploads/{jobId}/parts/urls` returns URLs for all parts when `partNumbers` is omitted.
+> - OpenAPI document at `/openapi/v1.json` in Development.
+
 **Authentication**
 
 ```http
@@ -684,6 +712,14 @@ POST   /api/devices/{deviceId}/commands/{commandId}/ack
 All endpoints except health checks and login require authentication.
 
 ## 10. Backend SQLite database
+
+> **Status: Implemented in Phase 1** (`backend/FileSync.Api/Data/`) for `Device`, `DeviceFile` and `UploadJob`. Differences:
+> - `DeviceFile` has a composite key `(DeviceId, Id)` because file IDs are device-scoped.
+> - Added `DeviceFile.CloudVerifiedAt` (set only after `HeadObject` verification) and `LastSeenScanId`; added `Device.LastManifestScanId`.
+> - Added `UploadJob.MimeType` and `PartCount`.
+> - A unique partial index allows at most one active (`queued`/`uploading`) job per device file.
+> - `DeletedOnDeviceAt` / `CloudDeletedAt` columns exist but are not used yet (section 17).
+> - The `CloudObject` table is not created yet; it will be added with deletion/cloud inventory work.
 
 The backend should maintain a persistent database containing the central device inventory and synchronisation state.
 
@@ -791,6 +827,8 @@ The backend manages the multipart lifecycle, while the mobile application upload
 The API should never proxy large file bodies.
 
 ### Multipart upload flow
+
+> **Status: Backend side implemented in Phase 1** (`backend/FileSync.Api/Uploads/`), verified against real S3. Part size defaults to 8 MiB (`PART_SIZE_BYTES`) and grows automatically to stay within 10,000 parts. Every file, including small and zero-byte files, uses multipart. Object keys are `{S3_PREFIX}{deviceId}/{fileId}/{safeFilename}`. If a file is re-requested with a different size, the old job is aborted and replaced. Lost completion responses and expired uploads are handled via `HeadObject`. The device side (steps 1–3, 10, 18–19 in the app) comes in Phases 2–3.
 
 1. Device discovers a file.
 2. Device creates a local SQLite record.
@@ -1129,6 +1167,8 @@ Do not mark an upload completed until `CompleteMultipartUpload` succeeds and the
 
 ## 15. React web dashboard
 
+> **Status: Devices page and device files page implemented in Phase 1** (`backend/web/`, React 19 + Vite, built into the API's `wwwroot`). Includes summary bar, stale and revoked indicators, status filters, progress bars, last-reported times, a stale-inventory warning and device revocation. Polling: devices every 10 s, device files every 5 s, paused while the tab is hidden. Deletion actions (section 17) are not implemented yet.
+
 Build a simple React + TypeScript application.
 
 The dashboard should provide an overview of all registered devices and their file inventories.
@@ -1437,31 +1477,33 @@ Build the application in stages.
 
 ### Phase 1 — Backend foundation
 
-- Create ASP.NET Core API.
-- Configure SQLite and EF Core.
-- Implement password authentication.
-- Implement JWT handling.
-- Implement device registration.
-- Implement device manifest reporting.
-- Implement device inventory persistence.
-- Implement upload job registration.
-- Integrate AWS SDK.
-- Implement multipart upload creation.
-- Implement presigned part URL generation.
-- Implement ListParts reconciliation.
-- Implement completion and abort.
-- Create basic React dashboard with login and device listing.
-- Set up backend test project (xUnit, `WebApplicationFactory`, fake S3) and dashboard tests (Vitest); add tests for auth, manifests and upload job idempotency.
+> **Status: Done (2026-11-29).** All tasks and acceptance criteria met. Verified end-to-end with `scripts/simulate-device.py` against the real bucket: a 12 MB 2-part upload completed and was verified with `HeadObject`; an in-progress upload showed 40% in the dashboard and was aborted from it.
+
+- [x] Create ASP.NET Core API. (`backend/FileSync.Api`, .NET 10, minimal APIs)
+- [x] Configure SQLite and EF Core. (EF migrations, applied on startup; WAL mode)
+- [x] Implement password authentication. (dashboard cookie session + mobile device login, section 3)
+- [x] Implement JWT handling. (short-lived access JWT + revocable device token + refresh)
+- [x] Implement device registration. (part of `POST /api/auth/device-login`)
+- [x] Implement device manifest reporting.
+- [x] Implement device inventory persistence.
+- [x] Implement upload job registration.
+- [x] Integrate AWS SDK. (`AWSSDK.S3` behind `IObjectStorage`)
+- [x] Implement multipart upload creation.
+- [x] Implement presigned part URL generation.
+- [x] Implement ListParts reconciliation.
+- [x] Implement completion and abort.
+- [x] Create basic React dashboard with login and device listing. (also device files page, status filters, revoke)
+- [x] Set up backend test project (xUnit, `WebApplicationFactory`, fake S3) and dashboard tests (Vitest); add tests for auth, manifests and upload job idempotency.
 
 **Acceptance criteria:**
 
-- Backend starts successfully.
-- `dotnet test` and dashboard tests pass without AWS credentials.
-- Authentication works.
-- Devices can register.
-- Device inventories can be submitted.
-- Files waiting for upload appear in the dashboard.
-- Upload jobs can be created.
+- [x] Backend starts successfully.
+- [x] `dotnet test` and dashboard tests pass without AWS credentials.
+- [x] Authentication works.
+- [x] Devices can register.
+- [x] Device inventories can be submitted.
+- [x] Files waiting for upload appear in the dashboard.
+- [x] Upload jobs can be created.
 
 ### Phase 2 — Mobile app foundation
 
@@ -1914,6 +1956,8 @@ Many of these scenarios (background execution, force-quit, reboot, OS deferral) 
 
 ### 21.2 Automated tests
 
+> **Status:** Backend unit + integration tests (71) and dashboard component tests (19) were added in Phase 1 and pass without AWS credentials. Not done yet: the optional real-S3 smoke test (to write under `device-sync/_test/`), Playwright E2E (Phase 5), mobile Jest tests (Phase 2) and Maestro flows (Phase 3).
+
 The project should include a basic, fast automated test suite. The aim is not full coverage, but to protect the core logic (auth, idempotency, state transitions, deletion rules) and the main happy paths so regressions are caught early. Tests are written alongside each phase, not at the end.
 
 #### Backend (`backend/`) — xUnit
@@ -2071,6 +2115,20 @@ The dashboard is built as static files and served by the ASP.NET Core backend fr
 - in development, the Vite dev server proxies `/api` to the local backend.
 
 ### 24.2 Local development
+
+> **Status (Phase 1):** Working. Commands:
+>
+> ```bash
+> cd backend && dotnet run --project FileSync.Api        # API + built dashboard on http://localhost:5080 (reads backend/.env)
+> cd backend/web && npm run build                        # build dashboard into FileSync.Api/wwwroot
+> cd backend/web && npm run dev                          # dashboard dev server on :5173, proxies /api to :5080
+> cd backend && dotnet test                              # backend tests (no AWS needed)
+> cd backend/web && npm test                             # dashboard tests
+> cd backend && dotnet ef migrations add <Name> --project FileSync.Api -o Data/Migrations
+> python3 backend/scripts/simulate-device.py --password '<APP_PASSWORD>' --files 2 --size-mb 12   # fake device, real S3
+> ```
+>
+> The local database is `backend/data/sync.db` (gitignored). Extra optional settings: `PART_SIZE_BYTES`, `MAX_FILE_SIZE_BYTES` (default 5 GiB), `STALE_DEVICE_MINUTES` (default 15) and `LOGIN_RATE_LIMIT_PER_MINUTE` (default 10).
 
 - Backend listens on `http://0.0.0.0:5080` (port configurable) using a local `.env`, so emulators and physical devices on the LAN can reach it.
 - The mobile app's API base URL is configuration, never hard-coded:

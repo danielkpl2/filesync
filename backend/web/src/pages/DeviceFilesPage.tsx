@@ -1,0 +1,128 @@
+import { useState } from "react";
+import { api, type DeviceFile, type SyncStatus } from "../api";
+import { FileCountsView } from "../components/FileCountsView";
+import { StatusBadge } from "../components/StatusBadge";
+import { connectivityLabel, formatBytes, formatDateTime, formatRelative, platformLabel, syncModeLabel } from "../format";
+import { usePolling } from "../hooks";
+
+const REFRESH_MS = 5_000;
+const FILTERS: Array<{ value: SyncStatus | "all"; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "waiting", label: "Waiting" },
+  { value: "uploading", label: "Uploading" },
+  { value: "synced", label: "Synced" },
+  { value: "failed", label: "Failed" },
+];
+
+export function DeviceFilesPage({ deviceId }: { deviceId: string }) {
+  const [filter, setFilter] = useState<SyncStatus | "all">("all");
+  const { data, error, refresh } = usePolling(
+    async () => {
+      const [device, files] = await Promise.all([api.device(deviceId), api.deviceFiles(deviceId)]);
+      return { device, files };
+    },
+    REFRESH_MS,
+  );
+
+  if (!data) return <p>{error ? `Error: ${error}` : "Loading…"}</p>;
+  const { device, files } = data;
+  const visible = filter === "all" ? files : files.filter((f) => f.syncStatus === filter);
+
+  async function revoke() {
+    if (!window.confirm(`Revoke "${device.name}"? The app will be signed out and must log in again with the password.`)) return;
+    await api.revokeDevice(device.id);
+    await refresh();
+  }
+
+  return (
+    <>
+      <p>
+        <a href="#/">← All devices</a>
+      </p>
+      {error && <p className="error">Refresh failed: {error}</p>}
+      <section className="card">
+        <div className="device-header">
+          <h2>{device.name}</h2>
+          {device.isStale && <span className="tag tag-stale">⚠ Stale</span>}
+          {device.isRevoked && <span className="tag tag-revoked">Revoked</span>}
+        </div>
+        <p className="muted">
+          {platformLabel(device.platform)}
+          {device.appVersion && ` · v${device.appVersion}`} · {syncModeLabel(device.syncMode)} ·{" "}
+          {connectivityLabel(device.connectivityPolicy)}
+        </p>
+        <p>
+          Last seen: {formatRelative(device.lastSeenAt)} · Last inventory report: {formatRelative(device.lastManifestAt)}
+        </p>
+        {device.isStale && (
+          <p className="warning" role="status">
+            This device has not been seen recently. Its file inventory may be out of date.
+          </p>
+        )}
+        <FileCountsView counts={device.files} />
+        {!device.isRevoked && (
+          <button type="button" className="secondary" onClick={revoke}>
+            Revoke device
+          </button>
+        )}
+      </section>
+
+      <div className="filters" role="group" aria-label="Filter by status">
+        {FILTERS.map((f) => (
+          <button
+            key={f.value}
+            type="button"
+            className={filter === f.value ? "active" : "secondary"}
+            aria-pressed={filter === f.value}
+            onClick={() => setFilter(f.value)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {visible.length === 0 ? (
+        <p className="muted">No files{filter === "all" ? " reported yet" : ` with status "${filter}"`}.</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="files">
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Size</th>
+                <th>On device</th>
+                <th>In cloud</th>
+                <th>Status</th>
+                <th>Last update</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((f) => (
+                <FileRow key={f.id} file={f} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function FileRow({ file: f }: { file: DeviceFile }) {
+  return (
+    <tr>
+      <td>
+        <div>{f.filename}</div>
+        <div className="muted small">{f.relativePath}</div>
+        {f.lastError && <div className="error small">{f.lastError}</div>}
+      </td>
+      <td>{formatBytes(f.sizeBytes)}</td>
+      <td>{f.isPresentOnDevice ? "Yes" : "No"}</td>
+      <td title={f.cloudObjectKey ?? undefined}>{f.cloudVerifiedAt ? "Yes (verified)" : "No"}</td>
+      <td>
+        <StatusBadge file={f} />
+      </td>
+      <td title={formatDateTime(f.lastReportedAt)}>{formatRelative(f.lastReportedAt)}</td>
+    </tr>
+  );
+}
