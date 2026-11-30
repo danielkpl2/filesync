@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Button, colors, styles as ui } from "@/components/ui";
 import { useApp } from "@/state/AppProvider";
@@ -25,7 +25,9 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.center}>
+      {/* Android draws edge-to-edge, so the window no longer resizes for the keyboard: avoid it on both platforms. */}
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.flex}>
+        <ScrollView contentContainerStyle={styles.center} keyboardShouldPersistTaps="handled">
         <View style={styles.form}>
           <Text style={styles.title}>Device Sync</Text>
           <Text style={ui.muted}>Sign in with the shared password to register this device.</Text>
@@ -60,6 +62,7 @@ export default function LoginScreen() {
           )}
           <Button title={busy ? "Signing in…" : "Sign in"} onPress={submit} disabled={busy || !password || !apiUrl} />
         </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -67,7 +70,8 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  center: { flex: 1, justifyContent: "center", padding: 24 },
+  flex: { flex: 1 },
+  center: { flexGrow: 1, justifyContent: "center", padding: 24 },
   form: { gap: 10, backgroundColor: colors.card, padding: 20, borderRadius: 12, borderWidth: 1, borderColor: colors.border },
   title: { fontSize: 26, fontWeight: "700", color: colors.text },
   label: { marginTop: 6, fontWeight: "600", color: colors.text },
