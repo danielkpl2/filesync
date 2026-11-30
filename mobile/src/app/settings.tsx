@@ -1,6 +1,7 @@
 import { useNetworkState } from "expo-network";
 import { runBackgroundSyncForTesting } from "@/background/syncTask";
 import { Alert, ScrollView, Text } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button, Card, colors, Row, Segmented, styles as ui } from "@/components/ui";
 import { appVersion, platform } from "@/lib/config";
 import { connectivityLabel, networkKind, networkLabel, syncModeLabel } from "@/lib/syncPolicy";
@@ -10,6 +11,7 @@ import { useApp } from "@/state/AppProvider";
 export default function SettingsScreen() {
   const { settings, lastReport, signOut, executor, setConflictPolicy } = useApp();
   const network = networkKind(useNetworkState());
+  const insets = useSafeAreaInsets();
   const s = settings!;
 
   async function triggerBackgroundSync() {
@@ -25,7 +27,7 @@ export default function SettingsScreen() {
   }
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={{ padding: 14, gap: 12 }}>
+    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={{ padding: 14, paddingBottom: 14 + insets.bottom, gap: 12 }}>
       <Card>
         <Text style={ui.sectionTitle}>Device</Text>
         <Row label="Device name" value={s.deviceName} />

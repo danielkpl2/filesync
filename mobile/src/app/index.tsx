@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View, type AlertButton } from "react-native";
 import { Button, Card, colors, Segmented, styles as ui } from "@/components/ui";
 import type { DeleteTarget } from "@/lib/deletion";
@@ -28,6 +29,8 @@ function formatRelative(ms: number | null): string {
 
 export default function SyncScreen() {
   const app = useApp();
+  // Android draws edge-to-edge: keep the end of the list clear of the navigation bar.
+  const insets = useSafeAreaInsets();
   const network = app.network;
   const [refreshing, setRefreshing] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
@@ -221,7 +224,7 @@ export default function SyncScreen() {
   return (
     <FlatList
       style={{ backgroundColor: colors.background }}
-      contentContainerStyle={{ padding: 14, gap: 10 }}
+      contentContainerStyle={{ padding: 14, paddingBottom: 14 + insets.bottom, gap: 10 }}
       data={rows}
       keyExtractor={(r) => r.file.id}
       ListHeaderComponent={header}
