@@ -1,10 +1,12 @@
 # FileSync
 
-Reliable one-way file synchronisation from phones to Amazon S3, with a web dashboard.
+Reliable two-way file synchronisation between phones and Amazon S3, with a web dashboard.
 
-- **Mobile app** (`mobile/`): React Native / Expo (SDK 54) for Android and iOS. Keeps a local inventory of files in SQLite, reports it to the backend, and uploads files directly to S3 as resumable multipart uploads that continue in the background.
-- **Backend** (`backend/`): ASP.NET Core (.NET 10) + SQLite. Password login, device registration, inventory, and the S3 multipart lifecycle (create, presigned part URLs, `ListParts` reconciliation, completion, verification, abort). File bytes never pass through it.
-- **Dashboard** (`backend/web/`): React + TypeScript, served by the backend. Shows devices, files, upload progress and S3 state, and deletes files on the device, in the cloud or both.
+Each device syncs with its own area in S3. Files upload from the phone and download to it, both resumable and in the background, and changes on either side are detected. Conflicts are never overwritten silently.
+
+- **Mobile app** (`mobile/`): React Native / Expo (SDK 54) for Android and iOS. Keeps a local inventory of files in SQLite and reports it to the backend. It uploads files directly to S3 as resumable multipart uploads, and downloads files from its cloud area with resumable transfers. Both keep running in the background.
+- **Backend** (`backend/`): ASP.NET Core (.NET 10) + SQLite. Password login, device registration and inventory. It owns the S3 multipart lifecycle (create, presigned part URLs, `ListParts` reconciliation, completion, verification, abort), keeps a cloud inventory with per-file versions (ETags), and issues presigned download URLs. File bytes never pass through it.
+- **Dashboard** (`backend/web/`): React + TypeScript, served by the backend. Shows devices, files, transfer progress, conflicts and S3 state. It uploads or replaces files in a device's cloud area, verifies files against S3, and deletes files on the device, in the cloud or both.
 
 The full design, including status notes per section, is in [`s3-device-file-sync-design.md`](s3-device-file-sync-design.md).
 
@@ -26,6 +28,29 @@ The full design, including status notes per section, is in [`s3-device-file-sync
 - A file is shown as synced only after the backend has verified the object in S3.
 - Deletions are explicit events with tombstones, never inferred from a missing file in a partial report.
 
+## Sync modes
+
+Each device has two independent settings:
+
+| Setting | Options |
+| --- | --- |
+| **Direction** | **To cloud** (upload only, the default), **To device** (download only) or **Both** (two-way) |
+| **Trigger** | **Auto** (transfers start by themselves) or **Manual** (tap Upload / Download) |
+
+Wi-Fi only / Wi-Fi + mobile applies to both directions.
+
+- **New files:** with Auto, new local files upload (To cloud / Both), and files in the device's cloud area download (To device / Both). Cloud files come from the device's own uploads and from dashboard uploads. Downloads check free space first and never overwrite a different local file.
+- **Changes:** the backend records the S3 version each device last synced. If only the cloud copy changed (e.g. replaced from the dashboard), the device downloads the new version. If only the local copy changed, it uploads it.
+- **Conflicts:** a file changed on both sides is marked **⚠ Conflict** and isn't transferred until resolved.
+  - **Keep this device's:** uploads over the cloud copy.
+  - **Keep cloud's:** downloads over the local copy.
+  - **Keep both:** the cloud version is copied to "name (cloud copy)" and downloaded; the local version is uploaded.
+  - A per-device default (**Ask** / **Keep both** / **Newest wins**) applies automatically.
+- **Deletions** always ask: from device, from cloud, or everywhere, in the app and the dashboard.
+  - A file deleted only on the device becomes cloud-only and isn't downloaded again automatically.
+  - A file deleted only in the cloud stays on the device and isn't uploaded again.
+- **Cancelling** an upload or download stops it, and it isn't restarted automatically.
+
 ## Repository layout
 
 | Path | What |
@@ -35,7 +60,8 @@ The full design, including status notes per section, is in [`s3-device-file-sync
 | `backend/web` | Dashboard (Vite, Vitest, Playwright in `e2e/`) |
 | `backend/scripts/simulate-device.py` | Fake device for exercising the backend against real S3 |
 | `mobile/src` | App: Expo Router screens (`app/`), sync logic (`lib/`), headless background task (`background/`) |
-| `mobile/modules/background-uploader` | Local Expo native module: Kotlin (WorkManager) and Swift (URLSession) uploaders |
+| `mobile/modules/background-uploader` | Local Expo native module: Kotlin (WorkManager) and Swift (URLSession) background uploads and downloads |
+| `deploy/` | Linux server setup (systemd, Caddy), deploy script |
 
 ## Getting started
 
@@ -106,7 +132,7 @@ cd backend/web && npm run build && npm run e2e            # dashboard E2E (Playw
 cd mobile && npx tsc --noEmit && npx jest && npx expo lint
 ```
 
-## Background uploads
+## Background transfers
 
 Foreground and background uploads use **one pipeline**. Upload work is split into two layers:
 
@@ -146,9 +172,18 @@ Each part's byte range is copied to a temporary file and handed to a **backgroun
 - **Force-quit:** if the user swipes the app away in the app switcher, iOS cancels its background transfers. Parts already uploaded are kept in S3, and the next launch reconciles and sends only the missing ones.
 - **Scheduling:** iOS decides when the periodic background task (`expo-background-task`) runs.
 
+### Downloads
+
+Downloads use the same native layer: on Android a WorkManager job per file, as a `dataSync` foreground service with a "Downloading…" notification, and on iOS a background `URLSession` download task.
+
+- **Safe downloads:** data goes to a temporary file, resumes with HTTP `Range` after interruptions, and the file is moved into place only when complete, so a partial download never appears in the sync folder.
+- **Recorded before it starts:** the app writes a *pending* local record with the cloud file's ID first. The file is then recognised as already synced even if the download finishes while the app is closed, and is never uploaded again.
+- **Wi-Fi only:** downloads follow the same Wi-Fi only rule and network waiting as uploads.
+- **Opening the app** takes over queued downloads, the same as for uploads.
+
 ### Periodic background sync
 
-`mobile/src/background/syncTask.ts` runs about every 15 minutes when the OS allows it. It rescans files, reports deletions and the inventory, completes uploads whose parts all arrived, and in Auto mode hands parts of new files to the native uploader.
+`mobile/src/background/syncTask.ts` runs about every 15 minutes when the OS allows it. It rescans files, reports deletions and the inventory, completes uploads whose parts all arrived, and in Auto mode hands new uploads and downloads to the native layer.
 
 While uploads are in progress, the backend also refreshes their progress from S3 every 10 seconds, so the dashboard shows real progress even when the app is frozen.
 
