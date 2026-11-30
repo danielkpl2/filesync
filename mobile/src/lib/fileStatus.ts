@@ -53,7 +53,7 @@ export function describeFile(file: LocalFile, ctx: StatusContext): FileStatusVie
     return { status: "uploading", label: `‖ Paused ${pct} — ${reason ?? `resuming soon${retrying}`}`, progress, canUpload: false };
   }
   if (file.excludeFromAutoUpload && !file.uploadRequested) {
-    return { status: "waiting", label: "Device only (removed from cloud)", canUpload: true };
+    return { status: "waiting", label: file.lastError === "Upload cancelled" ? "‖ Upload cancelled" : "Device only (removed from cloud)", canUpload: true };
   }
   if (!eligible) return { status: "waiting", label: "… Waiting to upload", canUpload: true };
   return { status: "waiting", label: reason ? `… Waiting for ${reason.replace("waiting for ", "")}` : `… Queued for upload${retrying}`, canUpload: false };

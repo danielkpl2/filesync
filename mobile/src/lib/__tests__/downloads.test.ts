@@ -206,4 +206,25 @@ describe("DownloadCoordinator", () => {
     // Cloud is newer: its version is downloaded over the local one.
     expect(executor.queued.map((q) => q.fileId)).toEqual(["f1"]);
   });
+
+  it("cancelling a new download keeps it cloud-only and stops Auto from fetching it again", async () => {
+    const { coordinator, executor, rows } = setup({ remote: [remote("web-1")] });
+    await coordinator.request(["web-1"]);
+    await coordinator.cancel("web-1");
+    expect(executor.queued).toHaveLength(0);
+    expect(rows.get("web-1")).toMatchObject({ downloadPending: false });
+    expect(rows.get("web-1")!.deletedAt).not.toBeNull();
+    expect(await coordinator.sweep()).toBe(0);
+    // A manual download still works.
+    expect(await coordinator.request(["web-1"])).toEqual([]);
+    expect(rows.get("web-1")).toMatchObject({ downloadPending: true, deletedAt: null });
+  });
+
+  it("cancelling an update keeps the current local version", async () => {
+    const local = { id: "f1", relativePath: "cloud/f1.pdf", deletedAt: null, isPresentLocally: true, downloadPending: false, sizeBytes: 50, modifiedAt: 7 } as LocalFile;
+    const { coordinator, rows } = setup({ remote: [remote("f1", { location: "both", cloudChanged: true })], local: [local] });
+    await coordinator.sweep();
+    await coordinator.cancel("f1");
+    expect(rows.get("f1")).toMatchObject({ downloadPending: false, isPresentLocally: true, deletedAt: null, sizeBytes: 50 });
+  });
 });

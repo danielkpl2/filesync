@@ -178,6 +178,11 @@ export class ApiClient {
     return this.request<ReconcileDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/reconcile`);
   }
 
+  /** Cancels the multipart upload on S3 (uploaded parts are discarded). */
+  abortUpload(jobId: string) {
+    return this.request<UploadJobDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/abort`);
+  }
+
   completeUpload(jobId: string) {
     return this.request<UploadJobDto>("POST", `/api/uploads/${encodeURIComponent(jobId)}/complete`);
   }

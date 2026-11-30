@@ -68,6 +68,19 @@ export default function SyncScreen() {
     if (errors.length > 0) Alert.alert("Some downloads failed", errors.join("\n"));
   }
 
+  function confirmCancel(file: LocalFile, download: boolean) {
+    Alert.alert(
+      download ? `Cancel downloading ${file.filename}?` : `Cancel uploading ${file.filename}?`,
+      download
+        ? "It stays in the cloud and isn't downloaded automatically. You can download it again later."
+        : "Uploaded parts are discarded and it isn't uploaded automatically. You can upload it again later.",
+      [
+        { text: "Keep going", style: "cancel" },
+        { text: download ? "Cancel download" : "Cancel upload", style: "destructive", onPress: () => void run(() => app.cancelTransfer(file.id)) },
+      ],
+    );
+  }
+
   function confirmResolve(file: LocalFile) {
     const resolve = (choice: "keep-device" | "keep-cloud" | "keep-both") => () => void run(() => app.resolveConflict(file.id, choice));
     Alert.alert(
@@ -269,6 +282,9 @@ export default function SyncScreen() {
           )}
           <View style={styles.rowActions}>
             {view.conflict && <Button title="Resolve…" onPress={() => confirmResolve(file)} />}
+            {(view.status === "uploading" || view.status === "downloading") && (
+              <Button title="Cancel" variant="secondary" onPress={() => confirmCancel(file, view.status === "downloading")} />
+            )}
             {view.canUpload && (
               <Button
                 title={file.localStatus === "failed" ? "Retry" : view.progress !== undefined ? "Resume" : "Upload"}

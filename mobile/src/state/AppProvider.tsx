@@ -46,6 +46,8 @@ interface AppContextValue {
   /** IDs of files changed on both sides since the last sync. */
   conflicts: ReadonlySet<string>;
   resolveConflict(fileId: string, choice: ConflictChoice): Promise<void>;
+  /** Cancels an upload or download in progress; it isn't restarted automatically. */
+  cancelTransfer(fileId: string): Promise<void>;
   /** IDs of cloud-only files currently downloading. */
   downloading: ReadonlySet<string>;
   /** Downloads cloud-only files one after another; returns error messages for any that failed. */
@@ -277,6 +279,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [updateSetting, refresh],
   );
+  const cancelTransfer = useCallback(
+    async (fileId: string) => {
+      const s = services.current;
+      if (!s) return;
+      const file = await s.files.get(fileId);
+      if (file?.downloadPending) {
+        await s.downloads.cancel(fileId);
+      } else if (file) {
+        await s.uploads.cancelFile(fileId);
+        // Discard the S3 parts; best effort (offline: the bucket's lifecycle rule cleans up).
+        if (file.uploadJobId) await s.api.abortUpload(file.uploadJobId).catch(() => undefined);
+        await s.files.update(fileId, {
+          uploadRequested: false,
+          excludeFromAutoUpload: true,
+          uploadJobId: null,
+          uploadedBytes: 0,
+          localStatus: "queued",
+          lastError: "Upload cancelled",
+        });
+      }
+      await reloadFiles();
+    },
+    [reloadFiles],
+  );
+
   const resolveConflict = useCallback(
     async (fileId: string, choice: ConflictChoice) => {
       await services.current?.downloads.resolve(fileId, choice);
@@ -398,6 +425,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setConflictPolicy,
       conflicts,
       resolveConflict,
+      cancelTransfer,
       downloading,
       downloadFiles,
       deleteCloudOnly,
@@ -407,7 +435,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       uploadFiles,
       deleteFile,
     }),
-    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, setConflictPolicy, conflicts, resolveConflict, downloading, downloadFiles, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
+    [status, settings, files, cloudOnly, network, upload, executor, lastReport, generating, signIn, signOut, setSyncMode, setConnectivityPolicy, setSyncDirection, setConflictPolicy, conflicts, resolveConflict, cancelTransfer, downloading, downloadFiles, deleteCloudOnly, generate, importFromDevice, refresh, uploadFiles, deleteFile],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

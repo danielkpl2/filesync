@@ -166,10 +166,22 @@ export class DownloadCoordinator implements DownloadListener {
     return (local.modifiedAt ?? 0) >= cloud ? "keep-device" : "keep-cloud";
   }
 
+  /**
+   * User cancelled a download. Updating an existing file keeps the current local version; a new file stays
+   * cloud-only and is remembered (local tombstone) so Auto mode doesn't download it again. Download still works.
+   */
   async cancel(fileId: string) {
     await this.deps.executor.cancelDownload(fileId);
     const row = await this.deps.files.get(fileId);
-    if (row?.downloadPending) await this.deps.files.remove(fileId);
+    if (row?.downloadPending) {
+      const now = (this.deps.now ?? Date.now)();
+      await this.deps.files.save(
+        row.isPresentLocally
+          ? { ...row, downloadPending: false, uploadedBytes: row.sizeBytes, updatedAt: now }
+          : { ...row, downloadPending: false, deletedAt: now, deletionReported: true, updatedAt: now },
+      );
+    }
+    this.errors.set(fileId, "Download cancelled");
     this.deps.onChange();
   }
 
