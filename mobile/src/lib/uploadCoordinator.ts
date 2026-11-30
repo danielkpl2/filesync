@@ -79,7 +79,14 @@ export class UploadCoordinator implements TransferListener {
   start() {
     this.stopped = false;
     this.deps.executor.setListener(this);
-    void this.pump();
+    void this.cancelOrphans().finally(() => this.pump());
+  }
+
+  /** Cancels executor tasks for jobs no file refers to any more (e.g. cancelled or deleted while tasks kept running). */
+  async cancelOrphans() {
+    const jobs = new Set((await this.deps.files.live()).map((f) => f.uploadJobId).filter((id): id is string => !!id));
+    const orphaned = new Set((await this.deps.executor.getTasks()).map((t) => t.jobId).filter((id) => !jobs.has(id)));
+    for (const jobId of orphaned) await this.deps.executor.cancelJob(jobId);
   }
 
   async stop() {

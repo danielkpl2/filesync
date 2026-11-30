@@ -288,8 +288,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await s.downloads.cancel(fileId);
       } else if (file) {
         await s.uploads.cancelFile(fileId);
-        // Discard the S3 parts; best effort (offline: the bucket's lifecycle rule cleans up).
-        if (file.uploadJobId) await s.api.abortUpload(file.uploadJobId).catch(() => undefined);
+        if (file.uploadJobId) {
+          // The native tasks may be running without the coordinator tracking them (e.g. after it stepped back
+          // during a network outage), so always cancel them by job.
+          await s.executor.cancelJob(file.uploadJobId);
+          // Discard the S3 parts; best effort (offline: the bucket's lifecycle rule cleans up).
+          await s.api.abortUpload(file.uploadJobId).catch(() => undefined);
+        }
         await s.files.update(fileId, {
           uploadRequested: false,
           excludeFromAutoUpload: true,

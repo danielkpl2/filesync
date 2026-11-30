@@ -424,6 +424,15 @@ describe("UploadCoordinator", () => {
     expect(coordinator.status()).toBeNull();
   });
 
+  it("cancels tasks of jobs no file refers to on start", async () => {
+    const { coordinator, executor, files } = setup({ mode: "manual" });
+    executor.queued = [{ jobId: "job-orphan", partNumber: 1, url: "u", fileUri: "f", offset: 0, length: 1, allowCellular: true }];
+    files.map.set("a", { ...files.map.get("a")!, uploadJobId: "job-kept" });
+    coordinator.start();
+    await flush();
+    expect(executor.cancelled).toEqual(["job-orphan"]);
+  });
+
   it("passes the connectivity policy to the executor", async () => {
     const { coordinator, executor, settings } = setup();
     coordinator.start();
