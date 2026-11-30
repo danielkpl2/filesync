@@ -175,7 +175,8 @@ export default function SyncScreen() {
         />
         <Text style={[ui.muted, { fontSize: 12 }]}>
           {settings.syncMode === "auto" && settings.syncDirection !== "download-only" ? "New files upload automatically." : "Tap Upload on a file to send it."}{" "}
-          {settings.syncDirection !== "upload-only" && "Automatic downloads are coming soon; download cloud files below. "}
+          {settings.syncDirection !== "upload-only" &&
+            (settings.syncMode === "auto" ? "Cloud files download automatically. " : "Tap Download on cloud files to get them. ")}
           {app.executor?.runsInBackground ? "Uploads continue in the background (see Settings for limits)." : "Uploads run while the app is open."}
         </Text>
       </Card>
