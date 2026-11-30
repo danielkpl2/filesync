@@ -84,6 +84,19 @@ deploy/deploy.sh                        # every release
 
 `deploy.sh` builds the dashboard and a self-contained linux-x64 backend locally, so the server needs no .NET installation. It uploads the build as a new release, switches to it, restarts the service, checks health and keeps the last 5 releases. For dashboard uploads, add the public URL to the S3 bucket's CORS `AllowedOrigins`.
 
+### Android releases
+
+```bash
+cd mobile && scripts/release-android.sh            # signed production APK in mobile/dist/
+cd mobile && scripts/release-android.sh --publish  # also creates GitHub release v<version> (needs `gh auth login`)
+```
+
+- Builds are signed with a release keystore kept outside the repo (`~/.config/filesync/android-release.env` + keystore). Back both up: Android only installs updates signed with the same key.
+- Production builds only connect over HTTPS. Users enter the server URL on the login screen.
+- Bump `version` in `mobile/app.config.ts` for each release; the Android `versionCode` is derived from it.
+- Requirements: Android 7.0 (API 24) or later. Install by allowing "Install unknown apps" for the browser or file manager.
+- iOS isn't published: installing outside the App Store needs an Apple Developer account (Ad Hoc / TestFlight).
+
 ### Tests
 
 ```bash
