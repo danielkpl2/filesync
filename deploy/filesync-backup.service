@@ -1,0 +1,9 @@
+# Consistent online backup of the SQLite database; keeps the last 14 days.
+[Unit]
+Description=FileSync database backup
+
+[Service]
+Type=oneshot
+User=filesync
+Group=filesync
+ExecStart=/bin/sh -c 'mkdir -p /var/lib/filesync/backups && sqlite3 /var/lib/filesync/sync.db ".backup /var/lib/filesync/backups/sync-$(date +%%Y%%m%%d).db" && find /var/lib/filesync/backups -name "sync-*.db" -mtime +14 -delete'

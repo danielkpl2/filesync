@@ -28,3 +28,9 @@ backend/data/
 # Native module build output
 mobile/modules/*/android/build/
 mobile/modules/*/android/.cxx/
+
+# Deployment build output
+backend/publish/
+
+# Deployment target (server address, hostname)
+deploy/.env

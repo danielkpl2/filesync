@@ -1,0 +1,16 @@
+# FileSync reverse proxy. Caddy obtains and renews the Let's Encrypt certificate automatically.
+# __PUBLIC_HOSTNAME__ is replaced by setup-server.sh with PUBLIC_HOSTNAME from deploy/.env
+# (an sslip.io name for the server's IP until a real domain exists, spec 24.3).
+__PUBLIC_HOSTNAME__ {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:5080
+}

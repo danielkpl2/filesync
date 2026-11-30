@@ -1,0 +1,37 @@
+# FileSync API + dashboard (self-contained .NET build in /opt/filesync/current).
+# Listens on loopback only; Caddy terminates TLS in front of it.
+[Unit]
+Description=FileSync API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=filesync
+Group=filesync
+WorkingDirectory=/opt/filesync/current
+ExecStart=/opt/filesync/current/FileSync.Api
+# Secrets and settings (APP_PASSWORD, JWT_SIGNING_KEY, AWS_*, S3_*). Mode 640 root:filesync.
+EnvironmentFile=/etc/filesync/filesync.env
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
+Environment=DATABASE_PATH=/var/lib/filesync/sync.db
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+Restart=always
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/filesync
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
