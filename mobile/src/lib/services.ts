@@ -2,7 +2,7 @@ import * as Crypto from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import { BackgroundUploader } from "../../modules/background-uploader";
 import { ApiClient } from "./api";
-import { appVersion, defaultApiUrl, defaultDeviceName } from "./config";
+import { appVersion, defaultApiUrl, defaultDeviceName, stableDeviceId } from "./config";
 import { FileRepo, openDb, SettingsRepo } from "./db";
 import { deleteFile } from "./deletion";
 import { JsDownloadExecutor, NativeDownloadExecutor, type NativeDownloadPort } from "./downloadExecutors";
@@ -56,7 +56,11 @@ export async function createServices(hooks: ServiceHooks): Promise<Services> {
   const db = await openDb();
   const settingsRepo = new SettingsRepo(db);
   const files = new FileRepo(db);
-  const initialSettings = await settingsRepo.load({ deviceId: Crypto.randomUUID(), deviceName: defaultDeviceName(), apiBaseUrl: defaultApiUrl() });
+  const initialSettings = await settingsRepo.load({
+    deviceId: await stableDeviceId(Crypto.randomUUID),
+    deviceName: defaultDeviceName(),
+    apiBaseUrl: defaultApiUrl(),
+  });
 
   const api = new ApiClient({
     baseUrl: () => hooks.getSettings().apiBaseUrl,

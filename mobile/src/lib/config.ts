@@ -22,3 +22,21 @@ export const platform: "android" | "ios" = Platform.OS === "ios" ? "ios" : "andr
 export function defaultDeviceName(): string {
   return Device.deviceName || Device.modelName || (platform === "ios" ? "iPhone" : "Android device");
 }
+
+/**
+ * Device ID for a fresh install: stable across reinstalls where the OS allows it, so a reinstalled app is
+ * recognised as the same device (backend: device login updates it and clears a revocation).
+ * - Android: ANDROID_ID, stable per app-signing key, user and device (Android 8+).
+ * - iOS: identifierForVendor, stable while any app from this vendor stays installed.
+ * Falls back to a random UUID. Only used when no ID is stored yet.
+ */
+export async function stableDeviceId(randomId: () => string): Promise<string> {
+  try {
+    const raw = Platform.OS === "android" ? Application.getAndroidId() : await Application.getIosIdForVendorAsync();
+    const cleaned = (raw ?? "").replace(/[^A-Za-z0-9_-]/g, "");
+    if (cleaned.length >= 8) return `${Platform.OS}-${cleaned}`.slice(0, 64);
+  } catch {
+    // Not available (e.g. tests, web): fall back below.
+  }
+  return randomId();
+}

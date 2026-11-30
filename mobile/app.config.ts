@@ -3,7 +3,7 @@ import type { ExpoConfig } from "expo/config";
 // Development builds may talk to a local backend over plain HTTP; production builds require HTTPS.
 const isProduction = process.env.APP_VARIANT === "production";
 
-const version = "0.1.1";
+const version = "0.1.2";
 /** Android only installs updates with a higher versionCode: derived from the version (1.2.3 -> 10203). */
 const versionCode = version.split(".").reduce((code, part) => code * 100 + Number(part), 0);
 
