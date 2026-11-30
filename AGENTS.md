@@ -31,6 +31,10 @@ cd mobile && npx expo run:ios --device "iPhone 16 Pro"
 cd mobile && npx expo start --dev-client                   # Metro for installed dev builds
 ```
 
+## Deployment
+
+- Server: Ubuntu 24.04 x86-64, served over HTTPS by Caddy + Let's Encrypt. Its SSH target and public hostname are in `deploy/.env` (gitignored; template `deploy/.env.example`); never commit them. Deploy with `deploy/deploy.sh` (needs the SSH key in the agent: `ssh-add`). Secrets live only in `/etc/filesync/filesync.env` on the server (production JWT key generated there). Logs: `journalctl -u filesync`. DB: `/var/lib/filesync/sync.db`, backups in `/var/lib/filesync/backups`.
+
 ## Toolchain (this machine)
 
 - macOS 15.3.1 (no macOS upgrade planned), Xcode 16.2, iOS 18.3 simulator runtime (iPhone 16 family). This is why the mobile app uses Expo **SDK 54** (RN 0.81, min Xcode 16.1): per Expo's versioned docs and `expo-doctor`, SDK 55 needs Xcode 26.2+ and SDK 56–58 need Xcode 26.4+ (macOS Tahoe). Don't trust third-party RN compatibility tables for Expo's Xcode minimum — check `https://docs.expo.dev/versions/latest/#support-for-android-and-ios-versions` and run `npx expo-doctor`.

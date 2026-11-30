@@ -64,6 +64,26 @@ npx expo run:android            # or: npx expo run:ios
 
 On the login screen, use `http://10.0.2.2:5080` on the Android emulator, `http://localhost:5080` on the iOS simulator, or the computer's LAN address on a real phone. Background sync without the app open (the periodic task) requires a release build, e.g. `npx expo run:android --variant release`.
 
+### Deploying to a Linux server
+
+`deploy/` contains everything for an Ubuntu 24.04 (x86-64) server:
+
+- the backend runs as a systemd service under its own `filesync` user, on 127.0.0.1:5080 only;
+- Caddy serves HTTPS with automatic Let's Encrypt certificates (an `sslip.io` hostname until a domain exists);
+- ufw allows only SSH, HTTP and HTTPS;
+- the SQLite database is backed up nightly (14 days kept).
+
+```bash
+cp deploy/.env.example deploy/.env      # set DEPLOY_HOST and PUBLIC_HOSTNAME (gitignored)
+set -a; . deploy/.env; set +a
+rsync -az deploy/ "$DEPLOY_HOST:/root/filesync-deploy/"
+ssh "$DEPLOY_HOST" bash /root/filesync-deploy/setup-server.sh   # once; idempotent
+# Secrets go in /etc/filesync/filesync.env (mode 640 root:filesync): APP_PASSWORD, JWT_SIGNING_KEY, AWS_*, S3_*.
+deploy/deploy.sh                        # every release
+```
+
+`deploy.sh` builds the dashboard and a self-contained linux-x64 backend locally, so the server needs no .NET installation. It uploads the build as a new release, switches to it, restarts the service, checks health and keeps the last 5 releases. For dashboard uploads, add the public URL to the S3 bucket's CORS `AllowedOrigins`.
+
 ### Tests
 
 ```bash
